@@ -393,7 +393,7 @@
       "loadFailedTitle": "加载工作区失败",
       "unknownError": "未知错误。",
       "noWorkspacesTitle": "尚无工作区",
-      "noWorkspacesBody": "打开 BAT Desktop 并创建工作区，然后下拉刷新。"
+      "noWorkspacesBody": "点击右上角“新增”，选择 Profile 并创建工作区。"
     }
   },
   "workspaceDetail": {
@@ -727,5 +727,18 @@
     "failed": "重新加载失败",
     "unavailable": "此 BAT 主机尚未支持重新加载会话，请更新主机上的 BAT 后重新连接。",
     "unsupported": "重新加载支持 Claude SDK 与 Codex 会话。"
+  },
+  "workspaceCreate": {
+    "title": "新增工作区",
+    "add": "新增",
+    "folder": "主机文件夹",
+    "pathHint": "输入文件夹路径，或点击浏览",
+    "browse": "浏览文件夹",
+    "parent": "上一层",
+    "name": "工作区名称",
+    "create": "创建工作区",
+    "noSubfolders": "没有子文件夹，可以使用当前文件夹。",
+    "profileChanged": "Profile 已变更，请关闭后重新打开。",
+    "invalidFolder": "无法读取此文件夹"
   }
 }

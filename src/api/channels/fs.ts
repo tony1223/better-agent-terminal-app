@@ -11,6 +11,13 @@ import type { ChannelTransport as WebSocketClient } from '../websocket-client'
 const UPLOAD_BASE64_CHUNK_CHARS = 1398104
 const UPLOAD_MAX_TOTAL_BYTES = 64 * 1024 * 1024
 
+export interface DirectoryListing {
+  current?: string
+  parent?: string | null
+  entries?: Array<{ name: string; path: string }>
+  error?: string
+}
+
 function base64DecodedBytes(base64: string): number {
   let padding = 0
   if (base64.endsWith('==')) padding = 2
@@ -42,7 +49,7 @@ export function createFsChannel(ws: WebSocketClient) {
     home: () =>
       ws.invoke<string>('fs:home'),
     listDirs: (dirPath: string) =>
-      ws.invoke('fs:list-dirs', dirPath),
+      ws.invoke<DirectoryListing>('fs:list-dirs', dirPath),
     mkdir: (dirPath: string) =>
       ws.invoke('fs:mkdir', dirPath),
     quickLocations: () =>

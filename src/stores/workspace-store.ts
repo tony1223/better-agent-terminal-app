@@ -16,6 +16,7 @@ import { useConnectionStore, workspaceShortcutServerKey } from './connection-sto
 import { useWorkspaceBrowserStore } from './workspace-browser-store'
 import { useAgentPreferencesStore, agentPreferenceScope } from './agent-preferences-store'
 import { isWorkerSession, procfileBasename } from '@/utils/worker'
+import { withWorkspaceProfile } from './workspace-profile-access'
 
 type ProfileSummary = { profiles: ProfileEntry[]; activeProfileIds: string[] }
 let profileLoadGeneration = 0
@@ -55,6 +56,7 @@ interface WorkspaceState {
   loadError: string | null
 
   // Actions
+  requestAddWorkspace: (name: string, folderPath: string, profileId?: string) => Promise<Workspace>
   load: () => Promise<void>
   loadProfileWorkspace: (profileId: string) => Promise<void>
   applySnapshot: (raw: string, options?: { preserveActiveWorkspace?: boolean }) => void
@@ -405,6 +407,68 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setActiveTerminal: (id: string) => {
     set({ activeTerminalId: id })
+  },
+
+  requestAddWorkspace: async (name, folderPath, targetProfileId) => {
+    const profileId = targetProfileId ?? get().activeLocalProfileId
+    if (!profileId) throw new Error('Open a profile before creating a workspace')
+    if (!name.trim() || !folderPath.trim()) throw new Error('Workspace name and folder are required')
+    const viewedProfileIdAtStart = get().activeLocalProfileId
+    return withWorkspaceProfile(profileId, viewedProfileIdAtStart, async ({ channels, current: connected, emptyProfileAllowed }) => {
+      const current = () => connected() && get().activeLocalProfileId === viewedProfileIdAtStart
+      const apply = (snapshot: AppState) => {
+        if (get().activeLocalProfileId === profileId) get().applyState(snapshot, { preserveActiveWorkspace: true })
+        else {
+          const server = workspaceShortcutServerKey(useConnectionStore.getState())
+          if (server) useWorkspaceBrowserStore.getState().remember(server, profileId,
+            get().profiles.find(profile => profile.id === profileId)?.name ?? profileId, snapshot.workspaces)
+        }
+      }
+      const directory = await channels.fs.listDirs(folderPath.trim())
+      if (!current()) throw new Error('Profile changed while creating workspace')
+      if (directory.error || !directory.current || !Array.isArray(directory.entries)) {
+        throw new Error(directory.error || 'Invalid folder')
+      }
+      // Read immediately before saving: never persist the mobile page's cached
+      // terminals or discard fields belonging to newer host versions.
+      const raw = await channels.workspace.load(profileId)
+      if (!current()) throw new Error('Profile changed while creating workspace')
+      const emptyProfile = emptyProfileAllowed && (profileId !== viewedProfileIdAtStart ||
+        (get().workspaces.length === 0 && get().terminals.length === 0))
+      if (raw == null && !emptyProfile) throw new Error('Workspace snapshot is unavailable; refresh and retry')
+      const snapshot = raw == null ? { workspaces: [], terminals: [], activeWorkspaceId: null, activeTerminalId: null } : JSON.parse(raw)
+      if (!Array.isArray(snapshot?.workspaces) || !Array.isArray(snapshot?.terminals)) {
+        throw new Error('Invalid workspace snapshot')
+      }
+      const pathKey = (path: string) => {
+        const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+        return /^[a-z]:/i.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized
+      }
+      const existing = snapshot.workspaces.find((workspace: Workspace) =>
+        typeof workspace.folderPath === 'string' && pathKey(workspace.folderPath) === pathKey(directory.current!))
+      if (existing) {
+        apply(snapshot)
+        return existing
+      }
+      const workspace: Workspace = { id: `workspace-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`,
+        name: name.trim(), folderPath: directory.current, createdAt: Date.now() }
+      const saved = await channels.workspace.save(JSON.stringify({ ...snapshot,
+        workspaces: [...snapshot.workspaces, workspace] }), profileId)
+      if (!saved) throw new Error('Host rejected workspace save')
+      // Reload the canonical host response, including any runtime changes.
+      if (current()) {
+        const updated = await channels.workspace.load(profileId)
+        if (current()) {
+          if (updated == null) throw new Error('Workspace saved, but refresh failed. Refresh the workspace list.')
+          const confirmed = JSON.parse(updated)
+          if (!Array.isArray(confirmed?.workspaces) || !confirmed.workspaces.some((item: Workspace) => item.id === workspace.id)) {
+            throw new Error('Workspace could not be confirmed. Refresh and retry.')
+          }
+          apply(confirmed)
+        }
+      }
+      return workspace
+    })
   },
 
   requestAddSession: async (workspaceId, agentPreset) => {

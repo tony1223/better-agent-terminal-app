@@ -168,3 +168,70 @@ test('rename finishing in an old profile does not change the new profile UI', as
   await operation
   expect(useWorkspaceStore.getState().terminals[0].alias).toBe('Game name')
 })
+
+function connectCreation() {
+  const { channels, save } = connect({ fs: { listDirs: jest.fn().mockResolvedValue({ current: 'C:/projects/new', entries: [] }) } })
+  const original = { workspaces: [batWorkspace], terminals: [batTerminal, { ...batTerminal, id: 'fresh-host-session' }],
+    activeWorkspaceId: 'bat-ws', activeTerminalId: 'fresh-host-session', extraSettings: { keep: true } }
+  channels.workspace.load.mockResolvedValue(JSON.stringify(original))
+  save.mockImplementation(async (data: string) => { channels.workspace.load.mockResolvedValue(data); return true })
+  return { channels, save, original }
+}
+
+test('creation preserves fresh host sessions, settings and focus, and targets the viewed profile', async () => {
+  const { save, original } = connectCreation()
+  const workspace = await useWorkspaceStore.getState().requestAddWorkspace(' New ', 'C:/projects/new')
+  expect(save.mock.calls[0][1]).toBe('bat')
+  expect(JSON.parse(save.mock.calls[0][0])).toEqual({ ...original, workspaces: [...original.workspaces, workspace] })
+  expect(workspace.name).toBe('New')
+  expect(useWorkspaceStore.getState().workspaces).toContainEqual(workspace)
+})
+
+test('creation validates the host folder and never saves invalid paths', async () => {
+  const { save } = connectCreation()
+  const channels = useConnectionStore.getState().channels!
+  ;(channels.fs.listDirs as jest.Mock).mockResolvedValue({ error: 'Not a directory' })
+  await expect(useWorkspaceStore.getState().requestAddWorkspace('New', '/missing')).rejects.toThrow('Not a directory')
+  expect(save).not.toHaveBeenCalled()
+})
+
+test('creation opens an existing Windows folder despite case and separator differences', async () => {
+  const { channels, save } = connectCreation()
+  const existing = { ...batWorkspace, folderPath: 'c:/PROJECTS/new/' }
+  channels.workspace.load.mockResolvedValue(JSON.stringify({ workspaces: [existing], terminals: [] }))
+  await expect(useWorkspaceStore.getState().requestAddWorkspace('New', 'C:/projects/new')).resolves.toEqual(existing)
+  expect(save).not.toHaveBeenCalled()
+})
+
+test('rejected creation does not appear locally', async () => {
+  const { save } = connectCreation()
+  save.mockResolvedValue(false)
+  await expect(useWorkspaceStore.getState().requestAddWorkspace('New', '/new')).rejects.toThrow('rejected')
+  expect(useWorkspaceStore.getState().workspaces).toEqual([batWorkspace])
+})
+
+test('creation stops before saving if the profile changes during the host read', async () => {
+  const { channels, save, original } = connectCreation()
+  channels.workspace.load.mockImplementation(async () => {
+    useWorkspaceStore.setState({ activeLocalProfileId: 'game' })
+    return JSON.stringify(original)
+  })
+  await expect(useWorkspaceStore.getState().requestAddWorkspace('New', '/new')).rejects.toThrow('Profile changed')
+  expect(save).not.toHaveBeenCalled()
+})
+
+test('creation supports a confirmed empty profile without a persisted snapshot', async () => {
+  const { channels, save } = connectCreation()
+  useWorkspaceStore.setState({ workspaces: [], terminals: [] })
+  useConnectionStore.setState({ profileStatus: 'ready', profileContext: { profileId: 'bat' } as any })
+  channels.workspace.load.mockResolvedValue(null)
+  const workspace = await useWorkspaceStore.getState().requestAddWorkspace('New', '/new')
+  expect(JSON.parse(save.mock.calls[0][0]).workspaces).toEqual([workspace])
+})
+
+test('missing snapshots cannot overwrite a nonempty profile', async () => {
+  const { channels, save } = connectCreation()
+  channels.workspace.load.mockResolvedValue(null)
+  await expect(useWorkspaceStore.getState().requestAddWorkspace('New', '/new')).rejects.toThrow('unavailable')
+  expect(save).not.toHaveBeenCalled()
+})

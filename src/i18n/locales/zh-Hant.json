@@ -393,7 +393,7 @@
       "loadFailedTitle": "載入工作區失敗",
       "unknownError": "未知錯誤。",
       "noWorkspacesTitle": "尚無工作區",
-      "noWorkspacesBody": "開啟 BAT Desktop 並建立工作區，然後下拉重新整理。"
+      "noWorkspacesBody": "點選右上角「新增」，選擇 Profile 並建立工作區。"
     }
   },
   "workspaceDetail": {
@@ -727,5 +727,18 @@
     "failed": "重新載入失敗",
     "unavailable": "此 BAT 主機尚未支援重新載入對話，請更新主機上的 BAT 後重新連線。",
     "unsupported": "重新載入支援 Claude SDK 與 Codex 對話。"
+  },
+  "workspaceCreate": {
+    "title": "新增工作區",
+    "add": "新增",
+    "folder": "主機資料夾",
+    "pathHint": "輸入資料夾路徑，或點選瀏覽",
+    "browse": "瀏覽資料夾",
+    "parent": "上一層",
+    "name": "工作區名稱",
+    "create": "建立工作區",
+    "noSubfolders": "沒有子資料夾，可以使用目前資料夾。",
+    "profileChanged": "Profile 已變更，請關閉後重新開啟。",
+    "invalidFolder": "無法讀取此資料夾"
   }
 }

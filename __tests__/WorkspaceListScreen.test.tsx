@@ -3,6 +3,7 @@ import ReactTestRenderer, { act } from 'react-test-renderer'
 import { Text, TextInput, TouchableOpacity } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import { WorkspaceListScreen } from '../src/screens/WorkspaceListScreen'
+import { CreateWorkspaceModal } from '../src/components/workspace/CreateWorkspaceModal'
 import { useConnectionStore } from '../src/stores/connection-store'
 import { useWorkspaceStore } from '../src/stores/workspace-store'
 import { useWorkspaceShortcutsStore } from '../src/stores/workspace-shortcuts-store'
@@ -98,7 +99,7 @@ test('filtering never switches profiles; only explicit opening changes the mobil
   const headerRight = mockSetOptions.mock.calls.at(-1)?.[0]?.headerRight
   expect(headerRight).toEqual(expect.any(Function))
   act(() => {
-    headerRight().props.onPress()
+    headerRight().props.children.find((child: any) => child.props.accessibilityLabel === 'workspaceBrowser.profiles').props.onPress()
   })
 
   const lineageRow = renderer!.root
@@ -113,7 +114,12 @@ test('filtering never switches profiles; only explicit opening changes the mobil
   expect(loadProfileWorkspace).not.toHaveBeenCalled()
   expect(useWorkspaceBrowserStore.getState().servers['host:1'].profileId).toBe('lineage')
   expect(state.activeLocalProfileId).toBe('default')
-  act(() => { headerRight().props.onPress() })
+  act(() => {
+    headerRight().props.children.find((child: any) => child.props.accessibilityLabel === 'workspaceCreate.title').props.onPress()
+  })
+  expect(renderer!.root.findByType(CreateWorkspaceModal).props.initialProfileId).toBe('lineage')
+  act(() => renderer!.root.findByType(CreateWorkspaceModal).props.onClose())
+  act(() => { headerRight().props.children.find((child: any) => child.props.accessibilityLabel === 'workspaceBrowser.profiles').props.onPress() })
   act(() => renderer!.root.findAllByType(TextInput).find(node => node.props.placeholder === 'workspaceBrowser.searchProfiles')!.props.onChangeText('lin'))
   expect(renderer!.root.findAllByType(TouchableOpacity).some(row => row.props.testID === 'profile-filter-default')).toBe(false)
   const openRow = renderer!.root.findAllByType(TouchableOpacity).find(row => row.props.testID === 'profile-open-lineage')!
@@ -351,7 +357,7 @@ test('explicit opening of an empty profile completes at the overview without pic
   ;(useWorkspaceStore as unknown as jest.Mock).mockImplementation(() => state)
   let renderer!: ReactTestRenderer.ReactTestRenderer
   await act(async () => { renderer = ReactTestRenderer.create(<WorkspaceListScreen />) })
-  act(() => mockSetOptions.mock.calls.at(-1)![0].headerRight().props.onPress())
+  act(() => mockSetOptions.mock.calls.at(-1)![0].headerRight().props.children.find((child: any) => child.props.accessibilityLabel === 'workspaceBrowser.profiles').props.onPress())
   await act(async () => {
     await renderer.root.findAllByType(TouchableOpacity).find(row => row.props.testID === 'profile-open-second')!.props.onPress()
   })

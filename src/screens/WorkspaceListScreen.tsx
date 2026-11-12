@@ -23,8 +23,9 @@ import {
 } from '@/stores/connection-store'
 import { useWorkspaceShortcutsStore } from '@/stores/workspace-shortcuts-store'
 import { useWorkspaceNavigationStore } from '@/stores/workspace-navigation-store'
-import { type WorkspaceEntry } from '@/stores/workspace-browser-store'
+import { useWorkspaceBrowserStore, type WorkspaceEntry } from '@/stores/workspace-browser-store'
 import { WorkspaceBrowser } from '@/components/workspace/WorkspaceBrowser'
+import { CreateWorkspaceModal } from '@/components/workspace/CreateWorkspaceModal'
 import { refreshSessionActivity, watchSessionActivity } from '@/stores/session-activity-sync'
 import { appColors, spacing, fontSize } from '@/theme/colors'
 
@@ -37,6 +38,7 @@ export function WorkspaceListScreen() {
     load,
     switchWorkspace,
     activeLocalProfileId,
+    profiles,
   } = useWorkspaceStore()
   const navigation = useNavigation<any>()
   const disconnect = useConnectionStore(s => s.disconnect)
@@ -46,6 +48,7 @@ export function WorkspaceListScreen() {
   const pendingWorkspace = useWorkspaceNavigationStore(s => s.pending)
   const open = useWorkspaceNavigationStore(s => s.open)
   const [profilePickerOpen, setProfilePickerOpen] = useState(false)
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false)
 
   useLayoutEffect(() => {
     if (
@@ -146,17 +149,25 @@ export function WorkspaceListScreen() {
         </TouchableOpacity>
       ),
       headerRight: () => (
+        <View style={styles.headerActions}>
+        <TouchableOpacity style={styles.profileChip} disabled={!channels || !profiles.length || !!pendingWorkspace}
+          accessibilityRole="button" accessibilityLabel={t('workspaceCreate.title')}
+          onPress={() => setCreatingWorkspace(true)}>
+          <Text style={styles.profileChipText}>{t('workspaceCreate.add')}</Text>
+        </TouchableOpacity>
         <TouchableOpacity
           style={styles.profileChip}
+          accessibilityLabel={t('workspaceBrowser.profiles')}
           onPress={() => setProfilePickerOpen(true)}
         >
           <Text style={styles.profileChipText}>
             {t('workspaceBrowser.profiles')}
           </Text>
         </TouchableOpacity>
+        </View>
       ),
     })
-  }, [navigation, disconnect, t])
+  }, [navigation, disconnect, t, channels, profiles.length, pendingWorkspace])
 
   const openWorkspace = (entry: WorkspaceEntry) => {
     if (useWorkspaceNavigationStore.getState().pending) return
@@ -165,6 +176,7 @@ export function WorkspaceListScreen() {
     navigation.navigate('WorkspaceDetail', { workspaceId: entry.workspaceId })
   }
   return (
+    <>
     <WorkspaceBrowser
       onOpen={openWorkspace}
       onOpenProfile={profileId => open({ profileId, workspaceId: null })}
@@ -178,6 +190,18 @@ export function WorkspaceListScreen() {
         />
       }
     />
+    {creatingWorkspace && <CreateWorkspaceModal
+      initialProfileId={useWorkspaceBrowserStore.getState().servers[workspaceShortcutServerKey(useConnectionStore.getState()) ?? '']?.profileId}
+      onClose={() => setCreatingWorkspace(false)} onCreated={(workspaceId, profileId) => {
+      setCreatingWorkspace(false)
+      if (profileId !== activeLocalProfileId) {
+        void open({ profileId, workspaceId })
+        return
+      }
+      switchWorkspace(workspaceId)
+      navigation.navigate('WorkspaceDetail', { workspaceId })
+    }} />}
+    </>
   )
 }
 
@@ -255,6 +279,7 @@ function EmptyState({
 }
 
 const styles = StyleSheet.create({
+  headerActions: { flexDirection: 'row', gap: spacing.sm },
   backButton: {
     width: 40,
     height: 40,

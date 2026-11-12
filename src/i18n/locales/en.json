@@ -393,7 +393,7 @@
       "loadFailedTitle": "Failed to load workspaces",
       "unknownError": "Unknown error.",
       "noWorkspacesTitle": "No workspaces yet",
-      "noWorkspacesBody": "Open BAT Desktop and create a workspace, then pull to refresh."
+      "noWorkspacesBody": "Tap New to choose a profile and create a workspace."
     }
   },
   "workspaceDetail": {
@@ -727,5 +727,18 @@
     "failed": "Session reload failed",
     "unavailable": "This BAT host does not support session reload. Update BAT on the host and reconnect.",
     "unsupported": "Session reload is available for Claude SDK and Codex sessions."
+  },
+  "workspaceCreate": {
+    "title": "New workspace",
+    "add": "New",
+    "folder": "Host folder",
+    "pathHint": "Enter a folder path, or browse",
+    "browse": "Browse folders",
+    "parent": "Parent folder",
+    "name": "Workspace name",
+    "create": "Create workspace",
+    "noSubfolders": "No subfolders. You can use this folder.",
+    "profileChanged": "Profile changed. Close this dialog and try again.",
+    "invalidFolder": "Unable to read this folder"
   }
 }
