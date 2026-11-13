@@ -33,7 +33,7 @@ import {
   isDebugMode,
   setDebugMode,
 } from '@/utils/debug-log'
-import { getDiagnosticLogText, uploadDiagnosticReport } from '@/utils/diagnostic-report'
+import { getDiagnosticLogText, uploadDiagnosticReport, type DiagnosticUploadProgress } from '@/utils/diagnostic-report'
 import { clearRecoveryDiagnostics } from '@/utils/recovery-diagnostics'
 import { clearIncidentDiagnostics } from '@/utils/incident-diagnostics'
 import { ChatFilterSettings } from '@/components/claude/ChatFilterSettings'
@@ -56,6 +56,8 @@ export function SettingsScreen() {
 
   const [debugEnabled, setDebugEnabled] = useState(isDebugMode)
   const [showLogViewer, setShowLogViewer] = useState(false)
+  const [logSnapshot, setLogSnapshot] = useState('')
+  const [uploadProgress, setUploadProgress] = useState<DiagnosticUploadProgress | null>(null)
   const [uploadingLogs, setUploadingLogs] = useState(false)
   const [uploadedLog, setUploadedLog] = useState<{ host: string; path: string } | null>(null)
   const uploadInFlight = useRef(false)
@@ -64,10 +66,11 @@ export function SettingsScreen() {
     if (uploadInFlight.current) return
     uploadInFlight.current = true
     setUploadingLogs(true)
+    setUploadProgress(null)
     setUploadedLog(null)
     const destination = `${host}:${port}`
     try {
-      const path = await uploadDiagnosticReport()
+      const path = await uploadDiagnosticReport(setUploadProgress)
       setUploadedLog({ host: destination, path })
     } catch (error) {
       Alert.alert(t('settings.uploadLogsFailed'), String(error))
@@ -181,7 +184,7 @@ export function SettingsScreen() {
 
           <TouchableOpacity
             style={styles.actionRow}
-            onPress={() => setShowLogViewer(true)}
+            onPress={() => { setLogSnapshot(getDiagnosticLogText()); setShowLogViewer(true) }}
           >
             <Text style={[styles.actionText, { color: appColors.accent }]}>{t('settings.viewLogs')}</Text>
           </TouchableOpacity>
@@ -202,7 +205,9 @@ export function SettingsScreen() {
           >
             {uploadingLogs && <ActivityIndicator color={appColors.accent} />}
             <Text style={[styles.actionText, { color: status === 'connected' ? appColors.accent : appColors.textSecondary }]}>
-              {uploadingLogs ? t('settings.uploadingLogs') : t('settings.uploadLogs')}
+              {uploadingLogs ? uploadProgress?.phase === 'uploading'
+                ? `${t('settings.uploadingLogs')} ${Math.floor(uploadProgress.sentBytes / Math.max(1, uploadProgress.totalBytes) * 100)}%`
+                : t('settings.preparingLogs') : t('settings.uploadLogs')}
             </Text>
           </TouchableOpacity>
           {status !== 'connected' && <Text style={styles.switchHint}>{t('settings.notConnected')}</Text>}
@@ -240,7 +245,7 @@ export function SettingsScreen() {
 
       {/* Log viewer modal */}
       {accountManager && <HostAccountManager {...accountManager} onClose={() => setAccountManager(null)} />}
-      <Modal visible={showLogViewer} animationType="slide" onRequestClose={() => setShowLogViewer(false)}>
+      {showLogViewer && <Modal visible animationType="slide" onRequestClose={() => setShowLogViewer(false)}>
         <View style={styles.logViewerContainer}>
           <View style={[styles.logViewerHeader, { paddingTop: insets.top + spacing.md }]}>
             <Text style={styles.logViewerTitle}>Debug Logs</Text>
@@ -250,11 +255,11 @@ export function SettingsScreen() {
           </View>
           <ScrollView style={styles.logViewerBody}>
             <Text style={styles.logViewerText} selectable>
-              {getDiagnosticLogText()}
+              {logSnapshot}
             </Text>
           </ScrollView>
         </View>
-      </Modal>
+      </Modal>}
     </>
   )
 }

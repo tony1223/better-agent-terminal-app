@@ -66,6 +66,7 @@
     "viewLogs": "檢視記錄",
     "shareLogs": "分享偵錯記錄",
     "uploadLogs": "上傳診斷記錄到 BAT 主機",
+    "preparingLogs": "正在整理偵錯記錄…",
     "uploadingLogs": "正在上傳診斷記錄…",
     "uploadLogsHint": "由你手動將近期 App 記錄與復原計時傳到目前連線的 BAT 主機。可能包含主機位址與工作區路徑，不會收集手機其他 App 的系統記錄。",
     "uploadLogsDone": "已上傳到 {{host}}。可提供以下路徑協助查問題；檔案為暫存檔。",

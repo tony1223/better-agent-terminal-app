@@ -66,6 +66,7 @@
     "viewLogs": "查看日志",
     "shareLogs": "分享调试日志",
     "uploadLogs": "上传诊断日志到 BAT 主机",
+    "preparingLogs": "正在整理调试记录…",
     "uploadingLogs": "正在上传诊断日志…",
     "uploadLogsHint": "由你手动将近期 App 日志与恢复计时传到当前连接的 BAT 主机。可能包含主机地址与工作区路径，不会收集手机其他 App 的系统日志。",
     "uploadLogsDone": "已上传到 {{host}}。可提供以下路径协助排查；文件为临时文件。",

@@ -26,7 +26,7 @@ beforeEach(() => {
     channels: { fs: { uploadToHostTmp: jest.fn(() => { throw new Error('wrong host') }) } },
     client: { serverVersion: '3.2.14', supportsMobileSync: true, invokeParams: jest.fn(async (channel, params) => {
       if (channel === 'fs:upload-tmp-begin') { totalBytes = params.totalBytes; return { uploadId: 'upload-1' } }
-      if (channel === 'fs:upload-tmp-chunk') { payload += params.dataBase64; return { received: totalBytes } }
+      if (channel === 'fs:upload-tmp-chunk') { payload = Buffer.concat([Buffer.from(payload, 'base64'), Buffer.from(params.dataBase64, 'base64')]).toString('base64'); return { received: totalBytes } }
       if (channel === 'fs:upload-tmp-end') return { path: '/tmp/bat-remote-uploads/diagnostic.json' }
       return true
     }) },
@@ -52,6 +52,18 @@ it('does not start uploading while disconnected', async () => {
   state.status = 'reconnecting'
   await expect(uploadDiagnosticReport()).rejects.toThrow('Not connected')
   expect(state.client.invokeParams).not.toHaveBeenCalled()
+})
+
+it('sends small sequential chunks and reports acknowledged progress', async () => {
+  for (let i = 0; i < 500; i++) recoveryEvent('test', { padding: '重連'.repeat(500) })
+  const progress = jest.fn()
+  await uploadDiagnosticReport(progress)
+  const chunks = state.client.invokeParams.mock.calls.filter((call: any[]) => call[0] === 'fs:upload-tmp-chunk')
+  expect(chunks.length).toBeGreaterThan(1)
+  expect(chunks.every((call: any[]) => Buffer.from(call[1].dataBase64, 'base64').length <= 256 * 1024)).toBe(true)
+  expect(progress.mock.calls[0][0].phase).toBe('preparing')
+  expect(progress.mock.calls.at(-1)![0]).toEqual({ phase: 'uploading', sentBytes: totalBytes, totalBytes })
+  expect(() => JSON.parse(Buffer.from(payload, 'base64').toString('utf8'))).not.toThrow()
 })
 
 it('preserves incidents across RPC log rollover and includes them in uploaded diagnostics', async () => {
@@ -97,6 +109,31 @@ it('does not report a successful upload as belonging to a newly selected host', 
     return { received: 1 }
   })
   await expect(uploadDiagnosticReport()).rejects.toThrow('Connection changed')
+})
+
+it('returns the upload error without waiting for cleanup on a stalled connection', async () => {
+  const invoke = state.client.invokeParams
+  invoke.mockImplementation(async (channel: string) => {
+    if (channel.endsWith('begin')) return { uploadId: 'upload-1' }
+    if (channel.endsWith('chunk')) throw new Error('chunk timeout')
+    if (channel.endsWith('abort')) return new Promise(() => {})
+    return true
+  })
+  await expect(uploadDiagnosticReport()).rejects.toThrow('chunk timeout')
+  expect(invoke).toHaveBeenLastCalledWith('fs:upload-tmp-abort', { uploadId: 'upload-1' }, ['upload-1'])
+  const events = getRecoveryDiagnostics().trim().split('\n').map(line => JSON.parse(line))
+  expect(events).toContainEqual(expect.objectContaining({ event: 'diagnostic.upload.end', outcome: 'error', phase: 'chunk', sentBytes: 0 }))
+})
+
+it('stops before finalizing when the host changes during a chunk', async () => {
+  const invoke = state.client.invokeParams
+  invoke.mockImplementation(async (channel: string) => {
+    if (channel.endsWith('begin')) return { uploadId: 'upload-1' }
+    if (channel.endsWith('chunk')) state = { ...state, client: {} }
+    return true
+  })
+  await expect(uploadDiagnosticReport()).rejects.toThrow('Connection changed')
+  expect(invoke.mock.calls.some((call: any[]) => call[0] === 'fs:upload-tmp-end')).toBe(false)
 })
 
 it('redacts credential formats retained by older debug logs', () => {
