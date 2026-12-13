@@ -10,6 +10,8 @@ export function ChatFilterSettings() {
   const defaults = useChatFilterStore(s => s.defaultFilter)
   const setDefaultKind = useChatFilterStore(s => s.setDefaultKind)
   const resetDefault = useChatFilterStore(s => s.resetDefault)
+  const hasOverrides = useChatFilterStore(s => Object.keys(s.filters).length > 0)
+  const followGlobalForAll = useChatFilterStore(s => s.followGlobalForAll)
   return (
     <>
       <Text style={styles.title}>{t('chatFilter.globalTitle')}</Text>
@@ -28,6 +30,11 @@ export function ChatFilterSettings() {
             />
           </View>
         ))}
+        {hasOverrides && (
+          <TouchableOpacity testID="chat-filter-follow-global-all" style={styles.reset} onPress={followGlobalForAll}>
+            <Text style={styles.resetText}>{t('chatFilter.followGlobalAll')}</Text>
+          </TouchableOpacity>
+        )}
         {isAnyFilterOff(defaults) && (
           <TouchableOpacity style={styles.reset} onPress={resetDefault}>
             <Text style={styles.resetText}>{t('chatFilter.showAll')}</Text>

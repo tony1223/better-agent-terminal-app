@@ -10,11 +10,18 @@ export type ListEntry =
 export function filterChatEntries(
   messages: (ClaudeMessage | ClaudeToolCall)[],
   filters: Record<ChatItemKind, boolean>,
+  expandedGroups?: ReadonlySet<string>,
 ): ListEntry[] {
   const entries: ListEntry[] = []
+  let hiddenGroupId: string | undefined
   for (const item of messages) {
     const kind = classifyChatItem(item)
     if (kind && !filters[kind]) {
+      hiddenGroupId ??= `ph-${item.id}`
+      if (expandedGroups?.has(hiddenGroupId)) {
+        entries.push({ kind: 'item', data: item })
+        continue
+      }
       const previous = entries[entries.length - 1]
       if (previous?.kind === 'placeholder') {
         previous.counts[kind] = (previous.counts[kind] ?? 0) + 1
@@ -22,6 +29,7 @@ export function filterChatEntries(
         entries.push({ kind: 'placeholder', counts: { [kind]: 1 }, id: `ph-${item.id}` })
       }
     } else {
+      hiddenGroupId = undefined
       entries.push({ kind: 'item', data: item })
     }
   }

@@ -47,3 +47,16 @@ test('supports all hidden kinds and restores original order when filters are res
   expect(filterChatEntries(history, DEFAULT_FILTER)).toEqual(history.map(data => ({ kind: 'item', data })))
   expect(filterChatEntries([], filters)).toEqual([])
 })
+
+test('peeking expands only the selected hidden group without changing visibility preferences', () => {
+  const history = [tool('a'), thinking('b'), message('reply'), tool('c'), thinking('d')]
+  const saved = { ...filters }
+  const expanded = new Set(['ph-a'])
+  expect(filterChatEntries(history, saved, expanded)).toEqual([
+    ...history.slice(0, 3).map(data => ({ kind: 'item', data })),
+    { kind: 'placeholder', id: 'ph-c', counts: { tool: 1, thinking: 1 } },
+  ])
+  expect(saved).toEqual(filters)
+  // Reopening without the view's temporary expansion restores both groups.
+  expect(filterChatEntries(history, saved).filter(entry => entry.kind === 'placeholder')).toHaveLength(2)
+})

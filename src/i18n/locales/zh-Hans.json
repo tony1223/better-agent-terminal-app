@@ -672,6 +672,7 @@
     "followingGlobal": "当前跟随全局设置",
     "sessionOverride": "已为此会话单独设置",
     "followGlobal": "跟随全局",
+    "followGlobalAll": "让所有对话跟随全局设置",
     "setAsDefault": "设为全局默认值",
     "showAll": "全局默认显示全部",
     "button": "筛选聊天消息",

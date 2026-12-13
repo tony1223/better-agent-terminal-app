@@ -15,6 +15,7 @@ jest.mock('react-native-mmkv', () => ({
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 
 const storageKey = 'chat-filter-state-v1'
+const globalKey = 'chat-filter-global-v1'
 const counts = { you: 1, message: 2, tool: 3, thinking: 4 }
 let renderer: Renderer.ReactTestRenderer | undefined
 const store = () => useChatFilterStore.getState()
@@ -92,7 +93,42 @@ test('invalid persisted default fields use safe built-in values', () => {
   mockStoredValues.set(storageKey, JSON.stringify({ defaultFilter: { tool: false, thinking: 'false' } }))
   expect(reloadStore().defaultFilter).toEqual({ ...DEFAULT_FILTER, tool: false })
   mockStoredValues.set(storageKey, '{broken JSON')
-  expect(reloadStore().defaultFilter).toEqual(DEFAULT_FILTER)
+  expect(reloadStore().defaultFilter).toEqual({ ...DEFAULT_FILTER, tool: false })
+})
+
+test('global selection survives missing or corrupt session storage on cold start', () => {
+  store().setDefaultKind('tool', false)
+  store().setDefaultKind('thinking', false)
+  const expected = { you: true, message: true, tool: false, thinking: false }
+  expect(JSON.parse(mockStoredValues.get(globalKey)!)).toEqual(expected)
+  mockStoredValues.delete(storageKey)
+  expect(reloadStore().getFilter('new')).toEqual(expected)
+  mockStoredValues.set(storageKey, '{invalid')
+  expect(reloadStore().getFilter('new')).toEqual(expected)
+})
+
+test('invalid session overrides inherit global preferences instead of restoring show-all', () => {
+  const global = { you: true, message: true, tool: false, thinking: false }
+  mockStoredValues.set(globalKey, JSON.stringify(global))
+  mockStoredValues.set(storageKey, JSON.stringify({ filters: {
+    nullFilter: null, empty: {}, array: [], invalid: 'bad', partial: { message: false, tool: 'bad' },
+  } }))
+  const reloaded = reloadStore()
+  for (const id of ['nullFilter', 'empty', 'array', 'invalid']) expect(reloaded.getFilter(id)).toEqual(global)
+  expect(reloaded.getFilter('partial')).toEqual({ ...global, message: false })
+})
+
+test('legacy global preferences migrate once; panel/session updates never overwrite the global key', () => {
+  const global = { you: true, message: true, tool: false, thinking: false }
+  mockStoredValues.set(storageKey, JSON.stringify({ defaultFilter: global }))
+  const reloaded = reloadStore()
+  expect(JSON.parse(mockStoredValues.get(globalKey)!)).toEqual(global)
+  reloaded.setKind('custom', 'tool', true)
+  reloaded.setOpen('custom', true)
+  reloaded.clearSession('custom')
+  expect(reloadStore().getFilter('custom')).toEqual(global)
+  mockStoredValues.set(globalKey, '{broken')
+  expect(reloadStore().defaultFilter).toEqual(global)
 })
 
 test('settings update an open session live; an all-visible local override can return to global', () => {
@@ -126,4 +162,21 @@ test('the session strip can save its current visibility as the global default', 
   expect(store().filters.chat).toBeUndefined()
   expect(renderer!.root.findAllByProps({ testID: 'chat-filter-follow-global' })).toHaveLength(0)
   expect(reloadStore().defaultFilter).toEqual(store().defaultFilter)
+})
+
+test('settings can clear old conversation overrides and retain the global selection after restart', () => {
+  store().setKind('old', 'message', false)
+  store().setDefaultKind('tool', false)
+  store().setDefaultKind('thinking', false)
+  store().setKind('peeked', 'tool', true)
+  store().setOpen('old', true)
+  act(() => { renderer = Renderer.create(<ChatFilterSettings />) })
+  act(() => renderer!.root.findByProps({ testID: 'chat-filter-follow-global-all' }).props.onPress())
+  expect(renderer!.root.findAllByProps({ testID: 'chat-filter-follow-global-all' })).toHaveLength(0)
+  const reloaded = reloadStore()
+  for (const id of ['old', 'peeked', 'new']) {
+    expect(reloaded.getFilter(id)).toEqual({ you: true, message: true, tool: false, thinking: false })
+  }
+  expect(reloaded.filters).toEqual({})
+  expect(reloaded.isOpen('old')).toBe(true)
 })

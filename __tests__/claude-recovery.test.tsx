@@ -8,7 +8,7 @@ import { useConnectionStore } from '../src/stores/connection-store'
 import { useWorkspaceStore } from '../src/stores/workspace-store'
 import { useClaudeStore } from '../src/stores/claude-store'
 import { useSessionDraftsStore } from '../src/stores/session-drafts-store'
-import { useChatFilterStore } from '../src/stores/chat-filter-store'
+import { DEFAULT_FILTER, useChatFilterStore } from '../src/stores/chat-filter-store'
 import { ChatHistoryList } from '../src/components/claude/ChatHistoryList'
 import type { Channels } from '../src/api/channels'
 
@@ -35,6 +35,7 @@ beforeEach(() => {
   jest.useFakeTimers()
   useClaudeStore.setState({ sessions: {}, activeSessionId: null, scopeKey: 'test' })
   useSessionDraftsStore.setState({ drafts: {} })
+  useChatFilterStore.setState({ defaultFilter: { ...DEFAULT_FILTER }, filters: {}, open: {} })
   channel = Object.fromEntries(['getSessionState', 'getSessionMeta', 'clientResume', 'resumeSession', 'startSession',
     'loadArchived', 'getSupportedEfforts', 'getSupportedCodexSandboxModes', 'getSupportedCodexApprovalPolicies',
     'abortSession', 'stopSession', 'sendMessage', 'resetSession']
@@ -54,6 +55,30 @@ async function mountRunningSession() {
 }
 const interruptButton = () => renderer!.root.findByProps({ testID: 'chat-interrupt' })
 const chatInput = () => renderer!.root.findAllByType(TextInput).find(node => node.props.onSubmitEditing)!
+
+test('expanding hidden content never saves a session override and reopening restores global filters', async () => {
+  useChatFilterStore.getState().setDefaultKind('tool', false)
+  useChatFilterStore.getState().setDefaultKind('thinking', false)
+  const messages = [
+    { id: 't1', sessionId: 's', toolName: 'Bash', input: {}, status: 'completed', timestamp: 1 },
+    { id: 'm', sessionId: 's', role: 'assistant', content: 'Answer', timestamp: 2 },
+    { id: 't2', sessionId: 's', toolName: 'Bash', input: {}, status: 'completed', timestamp: 3 },
+  ]
+  channel.getSessionState.mockResolvedValue({ messages, isStreaming: false })
+  await mount()
+  const list = () => renderer!.root.findByType(ChatHistoryList)
+  const hidden = () => list().props.data.filter((entry: { kind: string }) => entry.kind === 'placeholder')
+  expect(hidden()).toHaveLength(2)
+  const entry = hidden().find((item: { id: string }) => item.id === 'ph-t1')
+  act(() => list().props.renderItem({ item: entry }).props.onPress())
+  expect(hidden()).toEqual([expect.objectContaining({ id: 'ph-t2' })])
+  expect(useChatFilterStore.getState().filters).toEqual({})
+  expect(useChatFilterStore.getState().getFilter('s')).toEqual({ you: true, message: true, tool: false, thinking: false })
+  await act(async () => renderer!.unmount())
+  renderer = undefined
+  await mount()
+  expect(hidden()).toHaveLength(2)
+})
 
 test.each(['transport', 'host-rejected', 'false-result'])(
   '/new failures are visible, preserve the conversation, and allow retry: %s', async failure => {

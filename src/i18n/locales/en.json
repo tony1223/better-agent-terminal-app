@@ -672,6 +672,7 @@
     "followingGlobal": "Following global settings",
     "sessionOverride": "Customized for this session",
     "followGlobal": "Follow global",
+    "followGlobalAll": "Use global settings for all conversations",
     "setAsDefault": "Set as global default",
     "showAll": "Show all by default",
     "button": "Filter chat messages",

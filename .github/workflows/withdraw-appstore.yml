@@ -22,7 +22,7 @@ on:
 jobs:
   withdraw:
     # API-only, same as submit-appstore.yml — no build, so no macOS runner.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6

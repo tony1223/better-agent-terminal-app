@@ -41,7 +41,7 @@ jobs:
   submit:
     # No Xcode build here — deliver only talks to the App Store Connect API, so
     # this does not need to burn a macOS runner.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6

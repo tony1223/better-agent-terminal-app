@@ -49,11 +49,11 @@ import { SessionContextBar } from '@/components/session/SessionContextBar'
 import { SessionHeaderTitle } from '@/components/session/SessionHeaderTitle'
 import { SessionWorkspaceTabs } from '@/components/session/SessionWorkspaceTabs'
 import { MessageSelectionProvider } from '@/components/claude/MessageSelection'
-import { useChatFilterStore } from '@/stores/chat-filter-store'
+import { useChatFilterStore, type FilterMap } from '@/stores/chat-filter-store'
 import { dlog } from '@/utils/debug-log'
 import { readArchivePage } from '@/utils/read-archive-page'
 import { recoveryEvent, recoverySpan } from '@/utils/recovery-diagnostics'
-import { CHAT_KINDS, classifyChatItem, type ChatItemKind } from '@/utils/classify-chat-item'
+import { classifyChatItem, type ChatItemKind } from '@/utils/classify-chat-item'
 import {
   baseModelId,
   contextLimitForModel,
@@ -246,13 +246,21 @@ export function ClaudeScreen({ route, navigation }: Props) {
   const checkConnection = useConnectionStore(s => s.checkConnection)
   const session = useClaudeStore(s => s.sessions[sessionId] || EMPTY_SESSION)
   const chatFilters = useChatFilterStore(s => s.getFilter(sessionId))
-  const setChatFilterKind = useChatFilterStore(s => s.setKind)
   const promptSuggestions = useClaudeStore(s => s.promptSuggestions)
   const terminal = useWorkspaceStore(s => s.terminals.find(item => item.id === sessionId))
   const loadStatus = useWorkspaceStore(s => s.loadStatus)
 
   const profileId = useWorkspaceStore(s => s.activeLocalProfileId)
   const preferenceScope = useConnectionStore(s => agentPreferenceScope(s, profileId))
+  // Peeking at hidden content must never create a persisted session override.
+  // Scope expansions to this view and filter selection; a restart follows the
+  // saved global/session preference again.
+  const [expandedHidden, setExpandedHidden] = useState<{
+    sessionId: string; scope: string; sdkSessionId: string | undefined; filters: FilterMap; groups: Set<string>
+  } | null>(null)
+  const expandedGroups = expandedHidden?.sessionId === sessionId &&
+    expandedHidden.scope === preferenceScope && expandedHidden.filters === chatFilters &&
+    expandedHidden.sdkSessionId === session.meta?.sdkSessionId ? expandedHidden.groups : undefined
   const { inputText, setInputText, attachedImages, setAttachedImages } = useSessionDraft(preferenceScope, sessionId)
   const [loading, setLoading] = useState(true)
   const [permissionMode, setPermissionMode] = useState('bypassPermissions')
@@ -1577,8 +1585,8 @@ export function ClaudeScreen({ route, navigation }: Props) {
   }, [session.messages])
 
   const filteredEntries = useMemo(
-    () => filterChatEntries(session.messages, chatFilters),
-    [chatFilters, session.messages],
+    () => filterChatEntries(session.messages, chatFilters, expandedGroups),
+    [chatFilters, session.messages, expandedGroups],
   )
 
   const renderItem = useCallback(({ item }: { item: ListEntry }) => {
@@ -1587,9 +1595,8 @@ export function ClaudeScreen({ route, navigation }: Props) {
         <HiddenBlocksPlaceholder
           counts={item.counts}
           onPress={() => {
-            for (const kind of CHAT_KINDS) {
-              if (item.counts[kind]) setChatFilterKind(sessionId, kind, true)
-            }
+            setExpandedHidden({ sessionId, scope: preferenceScope, sdkSessionId: session.meta?.sdkSessionId,
+              filters: chatFilters, groups: new Set([...(expandedGroups ?? []), item.id]) })
           }}
         />
       )
@@ -1598,7 +1605,7 @@ export function ClaudeScreen({ route, navigation }: Props) {
       return <ToolCallCard tool={item.data} cwd={terminalCwd} />
     }
     return <MessageBubble message={item.data} cwd={terminalCwd} />
-  }, [sessionId, setChatFilterKind, terminalCwd])
+  }, [sessionId, preferenceScope, session.meta?.sdkSessionId, chatFilters, expandedGroups, terminalCwd])
 
   const showStreaming = session.isStreaming && (session.streamingText || session.streamingThinking)
 
