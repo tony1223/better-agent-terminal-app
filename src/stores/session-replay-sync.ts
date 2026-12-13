@@ -17,6 +17,11 @@ const refreshers = new Map<
 >()
 const legacyFallbacks = new Map<ClaudeChannel, Set<string>>()
 const transcriptGaps = new Map<ClaudeChannel, Set<string>>()
+// Large transcripts can arrive exclusively over the unsequenced history
+// channel. Once accepted, later deltas must not trigger another full repair.
+export function acknowledgeSessionHistory(channel: ClaudeChannel, id: string) {
+  transcriptGaps.get(channel)?.delete(id)
+}
 export const sessionReplayHasTranscriptGap = (
   channel: ClaudeChannel,
   id: string,
@@ -27,19 +32,19 @@ export async function refreshSessionReplay(
   channel: ClaudeChannel,
   id: string,
 ): Promise<boolean> {
-  const refresh = refreshers.get(channel)
-  if (!refresh) return false
-  const result = await refresh(id)
-  // A foreground call can join a pull that began before suspension. Join its
-  // fresh retry rather than interleave an unsequenced snapshot with deltas.
-  if (
-    !result &&
-    refreshers.get(channel) === refresh &&
-    !usesLegacySessionEvents(channel, id) &&
-    !sessionReplayHasTranscriptGap(channel, id)
-  )
-    return refresh(id)
-  return result
+  return refreshers.get(channel)?.(id) ?? false
+}
+
+// Only adjacent, ordinary stream fragments can be joined. Preserve the exact
+// ordering of messages, tools, subagents, and turn boundaries.
+function streamFragment(event: RecordedAgentEvent) {
+  if (event.channel !== 'claude:stream' && event.channel !== 'agent:stream') return
+  const data = event.params.data as { text?: string; thinking?: string; parentToolUseId?: string } | undefined
+  if (!data || data.parentToolUseId ||
+    (data.text != null && typeof data.text !== 'string') ||
+    (data.thinking != null && typeof data.thinking !== 'string') ||
+    (!data.text && !data.thinking)) return
+  return data
 }
 
 export function applyRecordedAgentEvent(event: RecordedAgentEvent) {
@@ -106,9 +111,8 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
   let foreground =
     AppState.currentState !== 'background' &&
     AppState.currentState !== 'inactive'
-  const queues = new Map<string, SessionSyncEvent[]>()
+  const queues = new Map<string, { batches: SessionSyncEvent[]; bytes: number }>()
   const flights = new Map<string, Promise<boolean>>()
-  const resumePending = new Set<string>()
   const overflow = new Set<string>()
   const needsTranscript = new Set<string>()
   transcriptGaps.set(channel, needsTranscript)
@@ -131,6 +135,7 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
     id: string,
     cursor: SyncCursor,
     events: RecordedAgentEvent[],
+    expectedSequence?: number,
   ) => {
     let sequence = cursor.seq
     // Validate the whole batch before mutating streamed text.
@@ -146,17 +151,37 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
       if (event.seq !== sequence + 1) throw new Error('Replay sequence gap')
       sequence = event.seq
     }
+    if (expectedSequence !== undefined && sequence !== expectedSequence)
+      throw new Error('Incomplete replay checkpoint')
     sequence = cursor.seq
-    for (const event of events) {
+    for (let index = 0; index < events.length; index++) {
+      const event = events[index]
       if (event.seq <= sequence) continue
-      applyRecordedAgentEvent(event)
-      if (
-        event.channel === 'claude:history' ||
-        event.channel === 'agent:history' ||
-        event.channel.endsWith(':session-reset')
-      )
+      const fragment = index + 1 < events.length && streamFragment(event)
+      if (fragment && streamFragment(events[index + 1])) {
+        let text = fragment.text ?? ''
+        let thinking = fragment.thinking ?? ''
+        const firstAt = event.at && Number.isFinite(event.at) && event.at > 0 ? event.at : undefined
+        let latest = firstAt ?? 0
+        while (index + 1 < events.length) {
+          const next = events[index + 1]
+          const data = streamFragment(next)
+          if (!data || next.seq !== events[index].seq + 1) break
+          text += data.text ?? ''
+          thinking += data.thinking ?? ''
+          if (next.at && Number.isFinite(next.at)) latest = Math.max(latest, next.at)
+          index++
+        }
+        useClaudeStore.getState().handleStream(id, { text, thinking }, firstAt)
+        if (latest) useClaudeStore.getState().handleLastDataAt(id, latest)
+      } else {
+        applyRecordedAgentEvent(event)
+      }
+      const history = event.params.items ?? event.params.payload
+      if (event.channel.endsWith(':session-reset') ||
+        (event.channel.endsWith(':history') && Array.isArray(history) && history.length))
         needsTranscript.delete(id)
-      sequence = event.seq
+      sequence = events[index].seq
       useClaudeStore
         .getState()
         .setSyncCursor(
@@ -171,11 +196,8 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
     return sequence
   }
   const clearQueue = (id: string) => {
+    queueBytes -= queues.get(id)?.bytes ?? 0
     queues.delete(id)
-    queueBytes = [...queues.values()].reduce(
-      (size, values) => size + JSON.stringify(values).length,
-      0,
-    )
   }
   function sync(id: string): Promise<boolean> {
     if (!current()) return Promise.resolve(false)
@@ -240,9 +262,7 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
             reply.cursor.epoch === previousCursor.epoch &&
             Array.isArray(reply.events)
           ) {
-            const sequence = apply(id, previousCursor, reply.events)
-            if (sequence !== reply.cursor.seq)
-              throw new Error('Incomplete replay checkpoint')
+            const sequence = apply(id, previousCursor, reply.events, reply.cursor.seq)
             if (reply.hasMore && sequence === previousCursor.seq)
               throw new Error('Replay did not advance')
           } else throw new Error('Invalid sync mode')
@@ -251,7 +271,7 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
           if (reply.hasMore) continue
           // Live frames received during the pull are replayed only after its
           // checkpoint, in sequence, so text deltas never appear twice.
-          const queued = queues.get(id) ?? []
+          const queued = queues.get(id)?.batches ?? []
           clearQueue(id)
           let cursor = cursorFor(id)!
           let pullAgain = overflow.delete(id)
@@ -272,6 +292,10 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
         }
         throw new Error('Replay exceeds recovery budget')
       } catch (error) {
+        if (disposed || generation !== started) {
+          endSync('superseded')
+          return false
+        }
         endSync('error')
         if (current()) {
           dlog(
@@ -290,7 +314,6 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
     flights.set(id, task)
     void task.finally(() => {
       if (flights.get(id) === task) flights.delete(id)
-      if (resumePending.delete(id) && current()) void sync(id)
     })
     return task
   }
@@ -303,6 +326,7 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
     )
       return
     const id = batch.sessionId
+    if ((retryAfter.get(id) ?? 0) > Date.now()) return
     const cursor = cursorFor(id)
     if (
       !fallbacks.has(id) &&
@@ -318,7 +342,10 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
     }
     const bytes = JSON.stringify(batch).length
     if (queueBytes + bytes < 1024 * 1024) {
-      queues.set(id, [...(queues.get(id) ?? []), batch])
+      const queue = queues.get(id) ?? { batches: [], bytes: 0 }
+      queue.batches.push(batch)
+      queue.bytes += bytes
+      queues.set(id, queue)
       queueBytes += bytes
     } else overflow.add(id)
     void sync(id)
@@ -338,11 +365,12 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
     const wasForeground = foreground
     foreground = state === 'active'
     if (foreground && !wasForeground) {
-      const id = useClaudeStore.getState().activeSessionId
-      if (id && flights.has(id)) resumePending.add(id)
       syncVisible()
-    } else if (!foreground) {
+    } else if (!foreground && wasForeground) {
       generation++
+      // A suspended RPC can take an entire socket timeout to settle. A new
+      // foreground generation can pull immediately from the last valid cursor.
+      flights.clear()
       queues.clear()
       overflow.clear()
       queueBytes = 0

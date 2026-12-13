@@ -39,10 +39,6 @@ async function pooled<T>(
   )
 }
 
-function livingSessionIds(): Set<string> {
-  return new Set(useWorkspaceStore.getState().terminals.map(item => item.id))
-}
-
 export const useSessionPreviewStore = create<SessionPreviewState>(
   (set, get) => ({
     previews: {},
@@ -92,9 +88,21 @@ export const useSessionPreviewStore = create<SessionPreviewState>(
         )
       }
 
+      // Recheck membership after every RPC, but index each immutable list
+      // once instead of scanning every terminal again for each preview row.
+      let indexed = useWorkspaceStore.getState().terminals
+      let live = new Set(indexed.map(item => item.id))
+      const isLive = (id: string) => {
+        const terminals = useWorkspaceStore.getState().terminals
+        if (terminals !== indexed) {
+          indexed = terminals
+          live = new Set(indexed.map(item => item.id))
+        }
+        return live.has(id)
+      }
+
       // Prune against all workspaces, not only the caller's visible slice.
       set(state => {
-        const live = livingSessionIds()
         if (
           [
             ...Object.keys(state.previews),
@@ -102,7 +110,7 @@ export const useSessionPreviewStore = create<SessionPreviewState>(
             ...Object.keys(state.observedDataAt),
           ].every(id => live.has(id))
         )
-          return {}
+          return state
         const keep = <T>(record: Record<string, T>) =>
           Object.fromEntries(
             Object.entries(record).filter(([id]) => live.has(id)),
@@ -123,7 +131,7 @@ export const useSessionPreviewStore = create<SessionPreviewState>(
           // without output timestamps keep the existing refresh cadence.
           const interval = revision !== null && revision === state.observedDataAt[id]
             ? QUIET_PREVIEW_REFRESH_MS : PREVIEW_REFRESH_MS
-          return livingSessionIds().has(id) && !inFlight.has(id) &&
+          return isLive(id) && !inFlight.has(id) &&
             (state.fetchedAt[id] === undefined || Date.now() - state.fetchedAt[id] >= interval)
         },
       )
@@ -133,7 +141,7 @@ export const useSessionPreviewStore = create<SessionPreviewState>(
         await pooled(wanted, MAX_CONCURRENT_FETCHES, async id => {
           const valid = () =>
             current() &&
-            livingSessionIds().has(id) &&
+            isLive(id) &&
             inFlight.get(id) === token
           if (!valid()) return
           const revision = lastDataAt(id)

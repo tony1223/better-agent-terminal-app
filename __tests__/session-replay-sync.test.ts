@@ -183,6 +183,66 @@ test('background suspension discards an in-flight reply and retries immediately 
   expect(useClaudeStore.getState().sessions.s.streamingText).toBe('A')
 })
 
+test('foreground replay bypasses a suspended request and its late failure cannot drop queued text', async () => {
+  let fail!: (reason: Error) => void
+  let finish!: (reply: SessionSyncReply) => void
+  sync
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  useClaudeStore.getState().setActiveSession('s')
+  change('background')
+  change('active')
+  expect(sync).toHaveBeenCalledTimes(2)
+  receive({ sessionId: 's', epoch: 'e', events: [event(2, 'B')] })
+  fail(new Error('expired socket'))
+  await flush()
+  expect(usesLegacySessionEvents(channel, 's')).toBe(false)
+  finish(delta(1, [event(1, 'A')]))
+  await flush()
+  expect(useClaudeStore.getState().sessions.s.streamingText).toBe('AB')
+  expect(sync).toHaveBeenCalledTimes(2)
+})
+
+test('a late success cannot trigger another sync or overwrite the foreground cursor', async () => {
+  let finish!: (reply: SessionSyncReply) => void
+  sync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  sync.mockResolvedValue(delta(1, [event(1, 'fresh')]))
+  const pending = refreshSessionReplay(channel, 's')
+  change('background')
+  change('active')
+  expect(await refreshSessionReplay(channel, 's')).toBe(true)
+  finish(delta(1, [event(1, 'old')]))
+  expect(await pending).toBe(false)
+  expect(useClaudeStore.getState().sessions.s.streamingText).toBe('fresh')
+  expect(sync).toHaveBeenCalledTimes(2)
+})
+
+test('a replay page commits adjacent stream deltas together and preserves server timestamps', async () => {
+  const events = Array.from({ length: 1000 }, (_, i) => ({ ...event(i + 1, String(i)), at: 5000 + i }))
+  sync.mockResolvedValue(delta(1000, events))
+  let updates = 0
+  const unsubscribe = useClaudeStore.subscribe(() => { updates++ })
+  try {
+    expect(await refreshSessionReplay(channel, 's')).toBe(true)
+    expect(useClaudeStore.getState().sessions.s).toMatchObject({
+      streamingText: events.map(e => e.params.data.text).join(''),
+      syncCursor: cursor(1000),
+      turnStartedAt: 5000,
+      lastDataAt: 5999,
+    })
+    expect(updates).toBeLessThanOrEqual(3)
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('an incomplete checkpoint cannot apply part of a delta', async () => {
+  sync.mockResolvedValue(delta(2, [event(1, 'partial')]))
+  expect(await refreshSessionReplay(channel, 's')).toBe(false)
+  expect(useClaudeStore.getState().sessions.s.streamingText).toBe('')
+  expect(useClaudeStore.getState().sessions.s.syncCursor).toEqual(cursor(0))
+})
+
 test('expired unanchored snapshots retain history and request established transcript recovery', async () => {
   useClaudeStore.getState().handleHistory(
     's',
@@ -348,6 +408,22 @@ function subscribeAll(newVersion: boolean) {
   stop = subscribeClaudeEvents(channel)
   return callbacks
 }
+
+test('full history received outside the replay budget resolves a gap exactly once', async () => {
+  const callbacks = subscribeAll(true)
+  const row = (id: string) => ({ id, sessionId: 's', role: 'assistant' as const, content: id, timestamp: 100 })
+  callbacks.onHistory('s', [row('a'), row('b')])
+  sync.mockResolvedValueOnce({
+    mode: 'snapshot', sessionId: 's', cursor: cursor(5), state: { messages: [row('d')] },
+  })
+  expect(await refreshSessionReplay(channel, 's')).toBe(false)
+  sync.mockResolvedValue(delta(5))
+  callbacks.onHistory('s', [])
+  expect(await refreshSessionReplay(channel, 's')).toBe(false)
+  callbacks.onHistory('s', [row('a'), row('b'), row('c'), row('d')])
+  expect(await refreshSessionReplay(channel, 's')).toBe(true)
+  expect(useClaudeStore.getState().sessions.s.messages.map(item => item.id)).toEqual(['a', 'b', 'c', 'd'])
+})
 
 test('old hosts keep live events without invoking new replay RPCs', async () => {
   const callbacks = subscribeAll(false)

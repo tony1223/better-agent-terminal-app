@@ -332,7 +332,7 @@ export function createClaudeChannel(ws: WebSocketClient) {
       ws.invokeParams('agent:archive-messages', { sessionId, messages }, [sessionId, messages]),
 
     loadArchived: (sessionId: string, offset = 0, limit = 300) =>
-      ws.invokeParams<{ messages: unknown[]; total: number; hasMore: boolean }>('agent:load-archived', { sessionId, offset, limit }, [sessionId, offset, limit]),
+      ws.invokeParams<{ messages: unknown[]; total: number; hasMore: boolean; start?: number; end?: number }>('agent:load-archived', { sessionId, offset, limit }, [sessionId, offset, limit]),
 
     clearArchive: (sessionId: string) =>
       ws.invokeParams('agent:clear-archive', { sessionId }, [sessionId]),

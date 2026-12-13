@@ -8,7 +8,7 @@ import type { FlatListProps } from 'react-native'
 const VISIBLE_POSITION = { minIndexForVisible: 0, autoscrollToTopThreshold: 0 }
 
 type Props<T> = Pick<FlatListProps<T>,
-  'data' | 'renderItem' | 'keyExtractor' | 'contentContainerStyle' | 'onScroll'
+  'data' | 'renderItem' | 'keyExtractor' | 'contentContainerStyle' | 'onScroll' | 'ListFooterComponent'
 > & {
   listRef?: React.Ref<FlatList<T>>
   streamingContent?: React.ReactNode

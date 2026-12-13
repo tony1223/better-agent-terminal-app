@@ -1,7 +1,7 @@
 import React from 'react'
 import Renderer, { act } from 'react-test-renderer'
 import { Alert, AppState, FlatList, Text, TextInput, TouchableOpacity } from 'react-native'
-import { useFocusEffect } from '@react-navigation/native'
+import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import { getRecoveryDiagnostics, clearRecoveryDiagnostics } from '../src/utils/recovery-diagnostics'
 import { ClaudeScreen } from '../src/screens/ClaudeScreen'
 import { useConnectionStore } from '../src/stores/connection-store'
@@ -9,11 +9,12 @@ import { useWorkspaceStore } from '../src/stores/workspace-store'
 import { useClaudeStore } from '../src/stores/claude-store'
 import { useSessionDraftsStore } from '../src/stores/session-drafts-store'
 import { useChatFilterStore } from '../src/stores/chat-filter-store'
+import { ChatHistoryList } from '../src/components/claude/ChatHistoryList'
 import type { Channels } from '../src/api/channels'
 
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }))
-jest.mock('@react-navigation/native', () => ({ useFocusEffect: jest.fn() }))
+jest.mock('@react-navigation/native', () => ({ useFocusEffect: jest.fn(), useIsFocused: jest.fn() }))
 jest.mock('@/components/claude/ChatHistoryList', () => ({ ChatHistoryList: () => null }))
 jest.mock('@/components/session/SessionContextBar', () => ({ SessionContextBar: () => null }))
 jest.mock('@/components/session/SessionWorkspaceTabs', () => ({ SessionWorkspaceTabs: ({ children }: { children: React.ReactNode }) => children }))
@@ -29,6 +30,7 @@ async function mount() {
 }
 beforeEach(() => {
   ;(useFocusEffect as jest.Mock).mockClear()
+  ;(useIsFocused as jest.Mock).mockReturnValue(true)
   clearRecoveryDiagnostics()
   jest.useFakeTimers()
   useClaudeStore.setState({ sessions: {}, activeSessionId: null, scopeKey: 'test' })
@@ -315,6 +317,83 @@ test.each(['metadata', 'archive'])('late %s data cannot mutate another profile',
   expect(useClaudeStore.getState().sessions.s?.messages ?? []).toEqual([])
   expect(useClaudeStore.getState().sessions.s?.meta?.model).not.toBe('old-model')
   expect(channel.clientResume).not.toHaveBeenCalled()
+})
+
+test('a reconnect keeps the cached list mounted and shares one host read with focus recovery', async () => {
+  const old = { id: 'old', role: 'assistant', content: 'cached', timestamp: 1 }
+  channel.getSessionState.mockResolvedValue({ messages: [old], isStreaming: false })
+  await mount()
+  let blur!: () => void
+  act(() => { blur = (useFocusEffect as jest.Mock).mock.calls.at(-1)[0]() })
+  await act(async () => { useConnectionStore.setState({ status: 'reconnecting' }) })
+  const list = renderer!.root.findByType(ChatHistoryList)
+  channel.getSessionState.mockClear()
+  let finish!: (value: unknown) => void
+  channel.getSessionState.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  await act(async () => { useConnectionStore.setState({ status: 'connected' }) })
+  expect(channel.getSessionState).toHaveBeenCalledTimes(1)
+  expect(renderer!.root.findByType(ChatHistoryList)).toBe(list)
+  await act(async () => finish({ messages: [old, { ...old, id: 'new', content: 'latest' }] }))
+  expect(useClaudeStore.getState().sessions.s.messages.map(m => m.id)).toEqual(['old', 'new'])
+  expect(channel.clientResume).not.toHaveBeenCalled()
+  act(() => blur())
+})
+
+test('an archive reply is prepended without replacing newer messages received while it was loading', async () => {
+  let finish!: (value: unknown) => void
+  channel.getSessionState.mockResolvedValue({ messages: [], isStreaming: true })
+  channel.loadArchived.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  await mount()
+  const live = { id: 'live', role: 'assistant' as const, sessionId: 's', content: 'updated', timestamp: 2 }
+  act(() => useClaudeStore.getState().handleMessage('s', live))
+  await act(async () => finish({
+    messages: [{ ...live, id: 'past', content: 'older' }, { ...live, content: 'stale' }],
+    total: 2, hasMore: false,
+  }))
+  expect(useClaudeStore.getState().sessions.s.messages).toMatchObject([
+    { id: 'past' }, { id: 'live', content: 'updated' },
+  ])
+})
+
+test('a hidden chat does not read history or take active replay ownership after reconnect', async () => {
+  ;(useIsFocused as jest.Mock).mockReturnValue(false)
+  useClaudeStore.setState({ activeSessionId: 'visible' })
+  await mount()
+  await act(async () => { useConnectionStore.setState({ status: 'reconnecting' }) })
+  await act(async () => { useConnectionStore.setState({ status: 'connected' }) })
+  expect(channel.getSessionState).not.toHaveBeenCalled()
+  expect(channel.loadArchived).not.toHaveBeenCalled()
+  expect(useClaudeStore.getState().activeSessionId).toBe('visible')
+})
+
+test('older pages use the actual host range and adjust for appends between taps', async () => {
+  const row = (n: number) => ({ id: String(n), role: 'assistant', content: String(n), timestamp: n })
+  channel.getSessionState.mockResolvedValue({ messages: [], isStreaming: true })
+  channel.loadArchived
+    .mockResolvedValueOnce({ start: 2, end: 4, total: 4, hasMore: true, messages: [row(3), row(4)] })
+    .mockResolvedValueOnce({ start: 0, end: 3, total: 5, hasMore: false, messages: [row(1), row(2), row(3)] })
+    .mockResolvedValueOnce({ start: 0, end: 2, total: 5, hasMore: false, messages: [row(1), row(2)] })
+  await mount()
+  const footer = () => renderer!.root.findByType(ChatHistoryList).props.ListFooterComponent
+  const load = footer().props.onPress
+  await act(async () => { await Promise.all([load(), load()]) })
+  expect(channel.loadArchived.mock.calls).toEqual([['s', 0, 100], ['s', 2, 100], ['s', 3, 100]])
+  expect(useClaudeStore.getState().sessions.s.messages.map(item => item.id)).toEqual(['1', '2', '3', '4'])
+  expect(footer()).toBeNull()
+})
+
+test.each(['reset', 'history'])('late archive reads cannot contaminate a newer %s', async source => {
+  const row = { id: 'late', role: 'assistant' as const, sessionId: 's', content: 'old archive', timestamp: 1 }
+  let finish!: (value: unknown) => void
+  channel.getSessionState.mockResolvedValue({ messages: [], isStreaming: true })
+  channel.loadArchived.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  await mount()
+  await act(async () => {
+    if (source === 'reset') useClaudeStore.getState().handleSessionReset('s')
+    else useClaudeStore.getState().handleHistory('s', [{ ...row, id: 'full' }])
+    finish({ messages: [row], total: 1, hasMore: false })
+  })
+  expect(useClaudeStore.getState().sessions.s.messages.map(m => m.id)).toEqual(source === 'reset' ? [] : ['full'])
 })
 
 test('duplicate foreground notifications share the same pending snapshot read', async () => {

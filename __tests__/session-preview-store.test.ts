@@ -48,6 +48,25 @@ beforeEach(() => {
   setLive('s1', 's2', ...Array.from({ length: 20 }, (_, i) => `s${i}`))
 })
 
+test('a cached preview refresh indexes the workspace once without notifying subscribers', async () => {
+  const ids = Array.from({ length: 100 }, (_, i) => `session-${i}`)
+  let reads = 0
+  mockLiveTerminals = ids.map(id => ({ get id() { reads++; return id } }))
+  const load = jest.fn()
+  mockHost(load)
+  useSessionPreviewStore.setState({ fetchedAt: Object.fromEntries(ids.map(id => [id, Date.now()])) })
+  const listener = jest.fn()
+  const unsubscribe = useSessionPreviewStore.subscribe(listener)
+  try {
+    await useSessionPreviewStore.getState().load(ids)
+    expect(reads).toBe(ids.length)
+    expect(load).not.toHaveBeenCalled()
+    expect(listener).not.toHaveBeenCalled()
+  } finally {
+    unsubscribe()
+  }
+})
+
 test('shows the latest user prompt as the row preview', async () => {
   mockHost(jest.fn().mockResolvedValue(archive(
     { role: 'user', content: '  fix the login bug  ' },

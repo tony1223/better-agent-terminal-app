@@ -4,6 +4,7 @@
  */
 
 import { create } from 'zustand'
+import { shallow } from 'zustand/vanilla/shallow'
 import type {
   ClaudeMessage,
   ClaudeToolCall,
@@ -15,7 +16,7 @@ import type {
   ClaudeResult,
 } from '@/types'
 import type { ClaudeChannel, SyncCursor } from '@/api/channels/claude'
-import { subscribeSessionReplay, usesLegacySessionEvents } from './session-replay-sync'
+import { acknowledgeSessionHistory, subscribeSessionReplay, usesLegacySessionEvents } from './session-replay-sync'
 import { useConnectionStore } from '@/stores/connection-store'
 import { useUsageStore } from '@/stores/usage-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
@@ -26,6 +27,8 @@ import { performanceNow, recordPerformance } from '@/utils/performance-diagnosti
 import { isCompactSummaryMessage } from '@/utils/compact-summary'
 
 interface SessionState {
+  // The object also identifies the transcript while an archive read is pending.
+  archive?: { before?: number; total?: number }
   syncCursor?: SyncCursor
   runtimeExists?: boolean
   messages: (ClaudeMessage | ClaudeToolCall)[]
@@ -69,6 +72,7 @@ const EMPTY_META: SessionMeta = {
 
 function createEmptySession(): SessionState {
   return {
+    archive: {},
     messages: [],
     isStreaming: false,
     streamingText: '',
@@ -440,6 +444,7 @@ interface ClaudeState {
   handleAskUser: (sessionId: string, data: AskUserRequest) => void
   handleAskUserResolved: (sessionId: string, toolUseId: string) => void
   handleHistory: (sessionId: string, items: (ClaudeMessage | ClaudeToolCall)[]) => void
+  prependArchive: (sessionId: string, items: (ClaudeMessage | ClaudeToolCall)[], before: number, total: number) => void
   handleModeChange: (sessionId: string, mode: string) => void
   handlePromptSuggestion: (sessionId: string, suggestion: string) => void
   handleSessionReset: (sessionId: string) => void
@@ -1082,10 +1087,16 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
     // from before the host's window, which the splice keeps.
     let stitched: (ClaudeMessage | ClaudeToolCall)[] | null = null
     if (rawMessages !== null && nextMessages.length > 0 && session.messages.length > 0) {
-      const snapshotIds = new Set(nextMessages.map(item => item.id))
-      const firstCovered = session.messages.findIndex(item => snapshotIds.has(item.id))
-      if (firstCovered >= 0) {
-        stitched = [...session.messages.slice(0, firstCovered), ...nextMessages]
+      const start = session.messages.length - nextMessages.length
+      if (start >= 0 && nextMessages.every((item, i) => shallow(item, session.messages[start + i]))) {
+        // Preserve FlatList data and memoized filters on an unchanged refocus.
+        stitched = session.messages
+      } else {
+        const snapshotIds = new Set(nextMessages.map(item => item.id))
+        const firstCovered = session.messages.findIndex(item => snapshotIds.has(item.id))
+        if (firstCovered >= 0) {
+          stitched = [...session.messages.slice(0, firstCovered), ...nextMessages]
+        }
       }
     }
     const shouldReplaceMessages = !stitched && rawMessages !== null && (
@@ -1207,6 +1218,28 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
     }
   },
 
+  prependArchive: (sessionId, items, before, total) => {
+    const { sessions } = get()
+    const session = sessions[sessionId]
+    if (!session) return
+    // Archive reads race live events. A newer tool result or a local pending
+    // send must survive even if the older page contains the same id.
+    const seen = new Set(session.messages.map(item => item.id))
+    const older: SessionState['messages'] = []
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || seen.has(item.id)) continue
+      const row = normalizeHistoryItem(sessionId, item)
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      older.push(row)
+    }
+    const messages = older.length ? [...older, ...session.messages] : session.messages
+    set({ sessions: { ...sessions, [sessionId]: {
+      ...session, messages, archive: { before, total },
+      ...reconcileRecoveredStream(messages, session.streamingText, session.streamingThinking),
+    } } })
+  },
+
   handleHistory: (sessionId, items) => {
     const { sessions } = get()
     const session = sessions[sessionId] || createEmptySession()
@@ -1232,6 +1265,8 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
         ...sessions,
         [sessionId]: {
           ...session,
+          // A full SDK transcript supersedes any in-flight archive fallback.
+          archive: incoming.length ? { before: 0 } : {},
           messages,
           ...recoveredStream,
         },
@@ -1316,7 +1351,10 @@ export function subscribeClaudeEvents(claude: ClaudeChannel): () => void {
   // Full transcripts may exceed the replay retention/frame budget, and the
   // runtime snapshot only contains a tail. History replacement is idempotent;
   // always keep this established delivery path even for sequenced clients.
-  unsubs.push(claude.onHistory((sid, items) => useClaudeStore.getState().handleHistory(sid, items)))
+  unsubs.push(claude.onHistory((sid, items) => {
+    useClaudeStore.getState().handleHistory(sid, items)
+    if (items?.length) acknowledgeSessionHistory(claude, sid)
+  }))
   unsubs.push(claude.onModeChange(guarded((sid, mode) => useClaudeStore.getState().handleModeChange(sid, mode))))
   unsubs.push(claude.onPromptSuggestion(guarded((sid, sug) => useClaudeStore.getState().handlePromptSuggestion(sid, sug))))
   unsubs.push(claude.onSessionReset(guarded((sid) => useClaudeStore.getState().handleSessionReset(sid))))

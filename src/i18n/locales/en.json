@@ -544,6 +544,8 @@
       "rebuildRequiredMessage": "Image picker needs a native rebuild. Run: npx react-native run-android"
     },
     "loading": {
+      "older": "Load older messages",
+      "retryOlder": "Could not load older messages. Tap to retry.",
       "session": "Loading session..."
     },
     "empty": {

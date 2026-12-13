@@ -12,7 +12,7 @@ jest.mock('react-i18next', () => {
   return { useTranslation: () => ({ t }) }
 })
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }))
-jest.mock('@react-navigation/native', () => ({ useFocusEffect: jest.fn() }))
+jest.mock('@react-navigation/native', () => ({ useFocusEffect: jest.fn(), useIsFocused: () => true }))
 jest.mock('@/components/claude/ChatHistoryList', () => ({ ChatHistoryList: () => null }))
 jest.mock('@/components/session/SessionContextBar', () => ({ SessionContextBar: () => null }))
 jest.mock('@/components/session/SessionWorkspaceTabs', () => ({ SessionWorkspaceTabs: ({ children }: { children: React.ReactNode }) => children }))

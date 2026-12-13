@@ -544,6 +544,8 @@
       "rebuildRequiredMessage": "圖片選擇器需要重新建置原生程式。請執行：npx react-native run-android"
     },
     "loading": {
+      "older": "載入較早的訊息",
+      "retryOlder": "載入失敗，點此重試",
       "session": "載入工作階段中…"
     },
     "empty": {

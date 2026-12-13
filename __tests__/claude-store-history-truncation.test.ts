@@ -168,10 +168,16 @@ describe('splicing the host window into a holed transcript', () => {
   test('a snapshot already inside the local list changes nothing', () => {
     const store = useClaudeStore.getState()
     store.handleHistory(SESSION_ID, messages(20))
+    const previous = currentMessages()
     const verdict = store.handleSessionState(SESSION_ID, { messages: messages(20).slice(-3), isStreaming: false })
 
     expect(verdict).toBe('stitched')
+    expect(currentMessages()).toBe(previous)
     expect(currentMessages().map(m => m.id)).toEqual(messages(20).map(m => m.id))
+    const revised = { ...messages(20)[19], content: 'corrected' }
+    store.handleSessionState(SESSION_ID, { messages: [revised] })
+    expect(currentMessages()).not.toBe(previous)
+    expect(currentMessages()[19]).toMatchObject({ content: 'corrected' })
   })
 
   test('no shared id leaves the transcript alone and says so', () => {

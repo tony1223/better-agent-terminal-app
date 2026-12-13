@@ -51,6 +51,7 @@ import { SessionWorkspaceTabs } from '@/components/session/SessionWorkspaceTabs'
 import { MessageSelectionProvider } from '@/components/claude/MessageSelection'
 import { useChatFilterStore } from '@/stores/chat-filter-store'
 import { dlog } from '@/utils/debug-log'
+import { readArchivePage } from '@/utils/read-archive-page'
 import { recoveryEvent, recoverySpan } from '@/utils/recovery-diagnostics'
 import { CHAT_KINDS, classifyChatItem, type ChatItemKind } from '@/utils/classify-chat-item'
 import {
@@ -64,7 +65,7 @@ import type { ClaudeMessage, ClaudeToolCall } from '@/types'
 import type { Channels } from '@/api/channels'
 import { HostAccountManager, type AccountProvider } from '@/components/accounts/HostAccountManager'
 import { isToolCall } from '@/types'
-import { useFocusEffect } from '@react-navigation/native'
+import { useFocusEffect, useIsFocused } from '@react-navigation/native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 
 type Props = NativeStackScreenProps<any, 'Claude'>
@@ -227,9 +228,17 @@ function normalizeSessionSummaries(raw: unknown): SessionSummary[] {
   })
 }
 
+interface SessionRead {
+  verdict: SessionStateMerge | null
+  liveCount: number
+  isStreaming: boolean
+  exists: boolean
+}
+
 export function ClaudeScreen({ route, navigation }: Props) {
   const { t } = useTranslation()
   const sessionId = route.params?.sessionId as string
+  const focused = useIsFocused()
   // A live socket is not usable until its selected profile has opened.
   const channels = useConnectionStore(s => s.status === 'connected' &&
     (!s.client?.supportsProfileContext || s.profileStatus === 'ready') ? s.channels : null)
@@ -291,7 +300,8 @@ export function ClaudeScreen({ route, navigation }: Props) {
   const snapshotFlightRef = useRef<{
     channels: NonNullable<typeof channels>
     sessionId: string
-    promise: Promise<SessionStateMerge | null>
+    scope: string
+    promise: Promise<SessionRead>
   } | null>(null)
   // A reconnect that happens while the user is on another screen still leaves a
   // hole; remember it and repair on the way back rather than pulling a whole
@@ -397,10 +407,6 @@ export function ClaudeScreen({ route, navigation }: Props) {
     }
   }, [])
 
-  // Re-pull the host's live session state when the screen regains focus so
-  // messages/status that changed while we were away show up. No archived
-  // fallback: handleSessionState only replaces messages when the host returns
-  // some, so this can't clobber the local conversation with a stale subset.
   // The model to (re)start a host session with. The host owns the live value:
   // switching the model here only updates the host's session record, while
   // terminal.model comes from the workspace snapshot that only the desktop
@@ -439,49 +445,63 @@ export function ClaudeScreen({ route, navigation }: Props) {
     }
   }, [agentPreset, effortLevel, isClaudeCodeAgent, permissionMode, resolveSessionPermissions, worktreeOptions])
 
-  const refreshSessionState = useCallback((): Promise<SessionStateMerge | null> => {
-    if (!channels || !terminalCwd) return Promise.resolve(null)
-    const flight = snapshotFlightRef.current
-    if (flight?.channels === channels && flight.sessionId === sessionId) return flight.promise
+  // Mount, refocus and reconnect can happen on the same render. Share both
+  // the request and the store merge, including on hosts without event replay.
+  const readSession = useCallback((): Promise<SessionRead> => {
+    if (!channels || !terminalCwd) return Promise.reject(new Error('Session unavailable'))
     const scope = useClaudeStore.getState().scopeKey
-    const owned = () => useConnectionStore.getState().channels === channels && useClaudeStore.getState().scopeKey === scope
-    const promise = (async () => {
-      try {
-        const synced = await refreshSessionReplay(channels.claude, sessionId)
-        if (!owned()) return null
-        if (synced) return 'stitched'
-        if (!usesLegacySessionEvents(channels.claude, sessionId)) {
-          return sessionReplayHasTranscriptGap(channels.claude, sessionId) ? 'kept-local' : null
-        }
-        const state = await channels.claude.getSessionState(sessionId)
-        if (!state || !owned()) return null
-        const verdict = useClaudeStore.getState().handleSessionState(sessionId, state)
-        if (state.meta) {
-          useClaudeStore.getState().handleStatus(sessionId, state.meta)
-        }
-        return verdict
-      } catch (e) {
-        dlog('CLAUDE_SCREEN', `focus refresh getSessionState error: ${e}`)
-        return null
+    const flight = snapshotFlightRef.current
+    if (flight?.channels === channels && flight.sessionId === sessionId && flight.scope === scope) return flight.promise
+    const checkOwner = () => {
+      const conn = useConnectionStore.getState()
+      if (snapshotFlightRef.current?.promise !== promise || conn.channels !== channels ||
+        conn.status !== 'connected' || (conn.client?.supportsProfileContext && conn.profileStatus !== 'ready') ||
+        useClaudeStore.getState().scopeKey !== scope) throw new Error('Session read superseded')
+    }
+    // Give the app-level replay subscription a chance to attach on reconnect.
+    const promise: Promise<SessionRead> = Promise.resolve().then(async () => {
+      checkOwner()
+      const synced = await refreshSessionReplay(channels.claude, sessionId)
+      checkOwner()
+      const missing = { exists: false, liveCount: 0, isStreaming: false, verdict: null }
+      if (synced || !usesLegacySessionEvents(channels.claude, sessionId)) {
+        if (!synced && !sessionReplayHasTranscriptGap(channels.claude, sessionId))
+          throw new Error('Session synchronization pending')
+        const state = useClaudeStore.getState().sessions[sessionId]
+        if (!state || state.runtimeExists === false) return missing
+        return { exists: true, liveCount: state.messages.length, isStreaming: state.isStreaming,
+          verdict: synced ? 'stitched' : 'kept-local' }
       }
-    })()
-    snapshotFlightRef.current = { channels, sessionId, promise }
-    void promise.finally(() => {
-      if (snapshotFlightRef.current?.promise === promise) snapshotFlightRef.current = null
+      const state = await channels.claude.getSessionState(sessionId)
+      checkOwner()
+      if (!state) return missing
+      const verdict = useClaudeStore.getState().handleSessionState(sessionId, state)
+      if (state.meta) useClaudeStore.getState().handleStatus(sessionId, state.meta)
+      return { exists: true, liveCount: state.messages?.length ?? 0, isStreaming: state.isStreaming === true, verdict }
     })
+    snapshotFlightRef.current = { channels, sessionId, scope, promise }
+    const clear = () => {
+      if (snapshotFlightRef.current?.promise === promise) snapshotFlightRef.current = null
+    }
+    void promise.then(clear, clear)
     return promise
   }, [channels, sessionId, terminalCwd])
+
+  const refreshSessionState = useCallback(async () => {
+    try {
+      return (await readSession()).verdict
+    } catch (error) {
+      dlog('CLAUDE_SCREEN', `focus refresh failed: ${error}`)
+      return null
+    }
+  }, [readSession])
 
   /**
    * Put back what the socket dropped.
    *
-   * Events emitted while we were disconnected are simply gone — the host does
-   * not queue or replay them — and nothing else fills the gap. The focus
-   * refresh above can't: `getSessionState` answers with the host's in-memory
-   * buffer, capped at 300 messages (node-sidecar/src/lib/state.mjs), and
-   * `handleSessionState` deliberately refuses to trade a longer local
-   * conversation for that shorter tail. So on any session past 300 messages the
-   * refresh is a no-op and the transcript goes on growing around a hole.
+   * When replay is unavailable or its cursor expired, the host's bounded
+   * snapshot may have no overlap with our cached history. In that case a
+   * complete transcript is needed to bridge the gap.
    *
    * `client-resume` is the one channel that re-serves the whole thing: the host
    * reads the SDK's .jsonl off disk and emits `claude:history` unconditionally
@@ -607,12 +627,61 @@ export function ClaudeScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     const listener = AppState.addEventListener('change', state => {
+      if (state !== 'active') snapshotFlightRef.current = null
       if (state === 'active' && isFocusedRef.current && useConnectionStore.getState().channels === channels) {
         void resyncAfterReconnect('return to foreground')
       }
     })
     return () => listener.remove()
   }, [channels, resyncAfterReconnect])
+
+  const archiveRequest = useRef<{ position: object; promise: Promise<number> } | null>(null)
+  const [archiveStatus, setArchiveStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  useLayoutEffect(() => {
+    setArchiveStatus('idle')
+    return () => {
+      snapshotFlightRef.current = null
+      archiveRequest.current = null
+    }
+  }, [readSession])
+
+  const loadOlder = useCallback((): Promise<number> => {
+    const { scopeKey, sessions } = useClaudeStore.getState()
+    const position = sessions[sessionId]?.archive
+    if (!channels || !position || position.before === 0) return Promise.resolve(0)
+    if (archiveRequest.current?.position === position) return archiveRequest.current.promise
+    const isCurrent = () => {
+      const state = useClaudeStore.getState()
+      const connection = useConnectionStore.getState()
+      return connection.channels === channels && connection.status === 'connected' &&
+        (!connection.client?.supportsProfileContext || connection.profileStatus === 'ready') &&
+        state.scopeKey === scopeKey && state.sessions[sessionId]?.archive === position &&
+        archiveRequest.current?.promise === promise
+    }
+    setArchiveStatus('loading')
+    const promise: Promise<number> = Promise.resolve().then(async () => {
+      let failed = false
+      try {
+        const page = await readArchivePage(channels.claude, sessionId, position, isCurrent)
+        if (!page || !isCurrent()) return 0
+        useClaudeStore.getState().prependArchive(sessionId,
+          page.messages as (ClaudeMessage | ClaudeToolCall)[], page.before, page.total)
+        return page.messages.length
+      } catch (error) {
+        failed = isCurrent()
+        dlog('!CLAUDE_SCREEN', `loadArchived error: ${error}`)
+        return 0
+      } finally {
+        if (archiveRequest.current?.promise === promise) {
+          archiveRequest.current = null
+          setArchiveStatus(failed ? 'failed' : 'idle')
+          if (failed) setLoadError('connection')
+        }
+      }
+    })
+    archiveRequest.current = { position, promise }
+    return promise
+  }, [channels, sessionId])
 
   // Every reconnect is a window we were not listening through, so treat it as a
   // hole until proven otherwise. The mount effect owns the first load.
@@ -630,11 +699,23 @@ export function ClaudeScreen({ route, navigation }: Props) {
     }
   }, [channels, resyncAfterReconnect])
 
+  // A navigation stack can keep many chats mounted through one reconnect.
+  // Only the visible chat owns active-session replay and history reads.
+  useEffect(() => {
+    if (!focused || !terminalCwd) return
+    const store = useClaudeStore.getState()
+    store.initSession(sessionId)
+    store.setActiveSession(sessionId)
+    return () => {
+      const current = useClaudeStore.getState()
+      if (current.activeSessionId === sessionId) current.setActiveSession(null)
+    }
+  }, [focused, sessionId, terminalCwd, preferenceScope])
+
   useFocusEffect(
     useCallback(() => {
       let cancelled = false
       isFocusedRef.current = true
-      useClaudeStore.getState().setActiveSession(sessionId)
 
       if (channels && connectionStatus === 'connected') {
         dlog('CLAUDE_SCREEN', `focus health check sessionId=${sessionId}`)
@@ -672,11 +753,9 @@ export function ClaudeScreen({ route, navigation }: Props) {
 
   // Init session in store and load history
   useEffect(() => {
+    if (!focused) return
     dlog('CLAUDE_SCREEN', `mount sessionId=${sessionId}`)
     dlog('CLAUDE_SCREEN', `terminal found: ${!!terminalCwd}, sdkSessionId=${terminalSdkSessionId}, agentPreset=${agentPreset}`)
-
-    useClaudeStore.getState().initSession(sessionId)
-    useClaudeStore.getState().setActiveSession(sessionId)
 
     const seq = ++loadSeqRef.current
     let cancelled = false
@@ -743,68 +822,25 @@ export function ClaudeScreen({ route, navigation }: Props) {
         path: 'none',
       }
       const backfillArchivedHistory = async () => {
-        const archived = await channels.claude.loadArchived(sessionId).catch(e => {
-          dlog('CLAUDE_SCREEN', `loadArchived error: ${e}`)
-          return null
-        })
+        if (cancelled || useClaudeStore.getState().sessions[sessionId]?.messages.length) return
+        diag.archived = await loadOlder()
         if (cancelled || useConnectionStore.getState().channels !== channels) throw new Error('Profile selection changed')
-        const archivedMessages = Array.isArray(archived?.messages) ? archived.messages : []
-        diag.archived = archivedMessages.length
-        dlog('CLAUDE_SCREEN', `loadArchived messages=${archivedMessages.length} total=${archived?.total ?? 0}`)
-        if (archivedMessages.length > 0) {
-          useClaudeStore.getState().handleHistory(sessionId, archivedMessages as (ClaudeMessage | ClaudeToolCall)[])
-        }
+        if (diag.archived === 0 && useClaudeStore.getState().sessions[sessionId]?.archive?.before !== 0)
+          dlog('CLAUDE_SCREEN', 'Archive unavailable or superseded')
       }
       const loadSessionState = async (
         options?: { archivedFallback?: boolean },
       ): Promise<{ exists: boolean; liveCount: number; isStreaming: boolean }> => {
-        const archivedFallback = options?.archivedFallback !== false
-        try {
-          const synced = await refreshSessionReplay(channels.claude, sessionId)
-          if (cancelled || useConnectionStore.getState().channels !== channels) throw new Error('Profile selection changed')
-          if (!synced && !usesLegacySessionEvents(channels.claude, sessionId) &&
-            !sessionReplayHasTranscriptGap(channels.claude, sessionId)) throw new Error('Session synchronization pending')
-          if (synced || !usesLegacySessionEvents(channels.claude, sessionId)) {
-            const state = useClaudeStore.getState().sessions[sessionId]
-            if (!state || state.runtimeExists === false) return { exists: false, liveCount: 0, isStreaming: false }
-            if (!state.messages.length && archivedFallback) await backfillArchivedHistory()
-            return { exists: true, liveCount: state.messages.length, isStreaming: state.isStreaming }
-          }
-          const state = await timedLoadStep(
-            `getSessionState sessionId=${sessionId}`,
-            () => channels.claude.getSessionState(sessionId),
-          )
-          if (cancelled || useConnectionStore.getState().channels !== channels) throw new Error('Profile selection changed')
-          if (!state) {
-            diag.gss = 'null'
-            dlog('CLAUDE_SCREEN', `getSessionState returned null sessionId=${sessionId}`)
-            return { exists: false, liveCount: 0, isStreaming: false }
-          }
-          const stateMessageCount = Array.isArray(state.messages) ? state.messages.length : 0
-          diag.gss = {
-            msgs: stateMessageCount,
-            streaming: state.isStreaming === true,
-            metaSdkId: !!state.meta?.sdkSessionId,
-          }
-          dlog('CLAUDE_SCREEN', `getSessionState messages=${stateMessageCount} streaming=${state.isStreaming === true}`)
-          useClaudeStore.getState().handleSessionState(sessionId, state)
-          if (state.meta) {
-            useClaudeStore.getState().handleStatus(sessionId, state.meta)
-          }
-          if (stateMessageCount === 0 && archivedFallback) {
-            await backfillArchivedHistory()
-          }
-          return { exists: true, liveCount: stateMessageCount, isStreaming: state.isStreaming === true }
-        } catch (e) {
-          dlog('CLAUDE_SCREEN', `getSessionState error: ${e}`)
-          // Only a successful null response proves that a runtime is missing.
-          // An unreadable state must never authorize starting/resuming one.
-          throw e
-        }
+        // Only a successful missing-runtime response can authorize a start.
+        const state = await timedLoadStep(`getSessionState sessionId=${sessionId}`, readSession)
+        if (cancelled || useConnectionStore.getState().channels !== channels) throw new Error('Profile selection changed')
+        diag.gss = state.exists ? { msgs: state.liveCount, streaming: state.isStreaming, verdict: state.verdict } : 'null'
+        if (state.exists && !state.liveCount && options?.archivedFallback !== false) await backfillArchivedHistory()
+        return state
       }
       const resumeWithSdkSessionId = async (sdkSessionIdToResume: string) => {
         const loadKey = buildLoadKey(sdkSessionIdToResume)
-        if (loadedSessionKeyRef.current === loadKey || inFlightSessionKeyRef.current === loadKey) {
+        if (loadedSessionKeyRef.current === loadKey || inFlightSessionKeyRef.current === loadKey || recoveryInFlightRef.current) {
           dlog('CLAUDE_SCREEN', `skip duplicate history load sdkSessionId=${sdkSessionIdToResume}`)
           return
         }
@@ -989,6 +1025,9 @@ export function ClaudeScreen({ route, navigation }: Props) {
     }
   }, [
     channels,
+    focused,
+    readSession,
+    loadOlder,
     sessionId,
     terminalCwd,
     terminalSdkSessionId,
@@ -1654,7 +1693,7 @@ export function ClaudeScreen({ route, navigation }: Props) {
       <ChatFilterStrip sessionId={sessionId} counts={kindCounts} />
       {/* Message list */}
       <View style={styles.listContainer}>
-        {loading ? (
+        {loading && invertedItems.length === 0 && !showStreaming ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color={agentColor} />
             <Text style={styles.loadingText}>{t('claude.loading.session')}</Text>
@@ -1691,6 +1730,15 @@ export function ClaudeScreen({ route, navigation }: Props) {
             contentContainerStyle={styles.listContent}
             keyExtractor={(entry) => entry.kind === 'placeholder' ? entry.id : entry.data.id}
             onScroll={handleScroll}
+            ListFooterComponent={channels && session.archive && session.archive.before !== 0 && invertedItems.length > 0 ? (
+              <TouchableOpacity testID="chat-load-older" accessibilityRole="button"
+                disabled={archiveStatus === 'loading'} onPress={loadOlder} style={styles.loadOlder}>
+                <Text style={{ color: agentColor }}>
+                  {archiveStatus === 'loading' ? t('claude.loading.session')
+                    : archiveStatus === 'failed' ? t('claude.loading.retryOlder') : t('claude.loading.older')}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
             streamingContent={showStreaming ? (
               <StreamingText text={session.streamingText} thinking={session.streamingThinking} cwd={terminalCwd} />
             ) : null}
@@ -2179,6 +2227,7 @@ const styles = StyleSheet.create({
   listContainer: {
     flex: 1,
   },
+  loadOlder: { paddingVertical: spacing.lg, alignItems: 'center' },
   listContent: {
     padding: spacing.lg,
   },
