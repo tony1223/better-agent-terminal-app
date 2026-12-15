@@ -239,6 +239,7 @@ export interface SetViewportModeOptions {
 // ============================================
 
 export interface ClaudeMessage {
+  remoteDetail?: { key: string; index: number }
   id: string
   sessionId: string
   role: 'user' | 'assistant' | 'system'
@@ -269,6 +270,7 @@ export interface ClaudeMessage {
 }
 
 export interface ClaudeToolCall {
+  remoteDetail?: { key: string; index: number }
   id: string
   sessionId: string
   toolName: string

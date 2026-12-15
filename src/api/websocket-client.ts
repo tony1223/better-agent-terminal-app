@@ -496,7 +496,7 @@ export class WebSocketClient {
               clearTimeout(pending.timer)
               this.pending.delete(frame.id)
               if (frame.type === 'invoke-error') {
-                pending.reject(new Error(frame.error || 'Remote invoke failed'))
+                pending.reject(Object.assign(new Error(frame.error || 'Remote invoke failed'), { code: frame.code }))
               } else {
                 pending.resolve(frame.result)
               }

@@ -631,6 +631,10 @@
     "custom": "Custom answer"
   },
   "toolCall": {
+    "remoteHistoryUnavailable": "Couldn’t load this part of the history. Existing messages were kept. Check that the remote host is up to date.",
+    "remoteDetail": "View full data",
+    "previousPart": "Previous part",
+    "nextPart": "Next part",
     "label": "TOOL",
     "largePayloadPreview": "Large tool details are shown as a preview. Full details remain on the host.",
     "input": "Input:",

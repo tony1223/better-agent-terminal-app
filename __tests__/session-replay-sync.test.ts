@@ -80,6 +80,15 @@ afterEach(() => {
   jest.restoreAllMocks()
 })
 
+test('an oversized snapshot falls back to live events without re-requesting it on every delta', async () => {
+  sync.mockRejectedValue(Object.assign(new Error('too large'), { code: 'REMOTE_RESPONSE_TOO_LARGE' }))
+  expect(await refreshSessionReplay(channel, 's')).toBe(false)
+  expect(usesLegacySessionEvents(channel, 's')).toBe(true)
+  receive({ sessionId: 's', epoch: 'e', events: [event(3, 'next')] })
+  expect(await refreshSessionReplay(channel, 's')).toBe(false)
+  expect(sync).toHaveBeenCalledTimes(1)
+})
+
 test('live and replayed stream events are applied exactly once', async () => {
   receive({ sessionId: 's', epoch: 'e', events: [event(1, 'one')] })
   receive({ sessionId: 's', epoch: 'e', events: [event(1, 'one')] })

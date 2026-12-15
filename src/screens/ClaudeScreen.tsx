@@ -36,6 +36,7 @@ import { refreshSessionReplay, usesLegacySessionEvents, sessionReplayHasTranscri
 import { appColors, spacing, fontSize } from '@/theme/colors'
 import { MessageBubble } from '@/components/claude/MessageBubble'
 import { ToolCallCard } from '@/components/claude/ToolCallCard'
+import { RemoteHistoryDetail } from '@/components/claude/RemoteHistoryDetail'
 import { StreamingText } from '@/components/claude/StreamingText'
 import { ChatHistoryList } from '@/components/claude/ChatHistoryList'
 import { ChatFilterButton } from '@/components/claude/ChatFilterButton'
@@ -1601,10 +1602,12 @@ export function ClaudeScreen({ route, navigation }: Props) {
         />
       )
     }
-    if (isToolCall(item.data)) {
-      return <ToolCallCard tool={item.data} cwd={terminalCwd} />
-    }
-    return <MessageBubble message={item.data} cwd={terminalCwd} />
+    const row = isToolCall(item.data)
+      ? <ToolCallCard tool={item.data} cwd={terminalCwd} />
+      : <MessageBubble message={item.data} cwd={terminalCwd} />
+    const cursor = item.data.remoteDetail
+    return cursor ? <View>{row}<RemoteHistoryDetail sessionId={sessionId} cursor={cursor}
+      key={cursor.key + '/' + cursor.index} /></View> : row
   }, [sessionId, preferenceScope, session.meta?.sdkSessionId, chatFilters, expandedGroups, terminalCwd])
 
   const showStreaming = session.isStreaming && (session.streamingText || session.streamingThinking)
@@ -1698,6 +1701,8 @@ export function ClaudeScreen({ route, navigation }: Props) {
       />
       <SessionWorkspaceTabs sessionId={sessionId} cwd={terminalCwd}>
       <ChatFilterStrip sessionId={sessionId} counts={kindCounts} />
+      {session.remoteHistoryUnavailable && <Text accessibilityRole="alert"
+        style={{ color: appColors.warning, padding: spacing.sm }}>{t('toolCall.remoteHistoryUnavailable')}</Text>}
       {/* Message list */}
       <View style={styles.listContainer}>
         {loading && invertedItems.length === 0 && !showStreaming ? (

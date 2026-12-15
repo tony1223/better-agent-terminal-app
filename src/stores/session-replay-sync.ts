@@ -10,6 +10,7 @@ import { useClaudeStore } from './claude-store'
 import { useConnectionStore } from './connection-store'
 import { dlog } from '@/utils/debug-log'
 import { recoveryEvent, recoverySpan } from '@/utils/recovery-diagnostics'
+import { isRemoteHistoryGap } from '@/utils/read-archive-page'
 
 const refreshers = new Map<
   ClaudeChannel,
@@ -179,7 +180,7 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
       }
       const history = event.params.items ?? event.params.payload
       if (event.channel.endsWith(':session-reset') ||
-        (event.channel.endsWith(':history') && Array.isArray(history) && history.length))
+        (event.channel.endsWith(':history') && Array.isArray(history) && history.length && !isRemoteHistoryGap(history)))
         needsTranscript.delete(id)
       sequence = events[index].seq
       useClaudeStore
@@ -232,7 +233,7 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
               const verdict = useClaudeStore
                 .getState()
                 .handleSessionState(id, reply.state)
-              if (verdict === 'kept-local') needsTranscript.add(id)
+              if (verdict === 'kept-local' || isRemoteHistoryGap(reply.state.messages)) needsTranscript.add(id)
               else needsTranscript.delete(id)
               if (reply.state.pendingPermission)
                 useClaudeStore
@@ -305,7 +306,11 @@ export function subscribeSessionReplay(channel: ClaudeChannel): () => void {
             )}`,
           )
           fallbacks.add(id)
-          retryAfter.set(id, Date.now() + 1000)
+          const oversized = (error as { code?: string })?.code === 'REMOTE_RESPONSE_TOO_LARGE'
+            || /REMOTE_RESPONSE_TOO_LARGE|exceeds the serialized size budget/i.test(String(error))
+          // Keep live legacy events. Repeating an oversized snapshot on every
+          // stream delta cannot succeed. A fresh connection installs a new subscription.
+          retryAfter.set(id, oversized ? Infinity : Date.now() + 1000)
         }
         clearQueue(id)
         return false

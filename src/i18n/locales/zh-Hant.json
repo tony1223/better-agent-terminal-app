@@ -631,6 +631,10 @@
     "custom": "自訂回答"
   },
   "toolCall": {
+    "remoteHistoryUnavailable": "無法載入這段歷史，已保留目前內容。請確認遠端主機已更新。",
+    "remoteDetail": "檢視完整資料",
+    "previousPart": "上一段",
+    "nextPart": "下一段",
     "largePayloadPreview": "工具細節過長，僅顯示預覽；完整內容保留在 host。",
     "label": "工具",
     "input": "輸入：",

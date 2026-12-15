@@ -27,6 +27,7 @@ export interface RemoteFrame {
   compression?: string | string[]
   result?: unknown
   error?: string
+  code?: string
   token?: string
   contextId?: string
   capabilities?: Record<string, unknown>

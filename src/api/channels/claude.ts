@@ -290,6 +290,13 @@ export function createClaudeChannel(ws: WebSocketClient) {
 
     getSessionState: (sessionId: string) =>
       ws.invokeParams<SessionStateSnapshot | null>('agent:get-session-state', { sessionId }, [sessionId]),
+    remoteHistory: (sessionId: string, key: string, before: number, limit: number) =>
+      ws.invokeParams<{ start: number; end: number; messages: unknown[]; hasMore: boolean }>(
+        'agent:remote-history', { sessionId, key, before, limit }, [sessionId, key, before, limit]),
+    remoteDetail: (sessionId: string, key: string, index: number, offset: number) =>
+      ws.invokeParams<{ text: string; next: number; done: boolean }>(
+        'agent:remote-history', { sessionId, key, before: index + 1, limit: 1, detail: offset },
+        [sessionId, key, index + 1, 1, offset]),
     syncSession: (sessionId: string, cursor?: SyncCursor) =>
       ws.invokeParams<SessionSyncReply>('agent:sync-session', { sessionId, cursor }, [sessionId, cursor]),
     onSyncEvent: (cb: (event: SessionSyncEvent) => void) =>

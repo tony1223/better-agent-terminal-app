@@ -9,6 +9,8 @@
 
 import { useClaudeStore } from '../src/stores/claude-store'
 import type { ClaudeMessage } from '../src/types'
+import type { ClaudeChannel } from '../src/api/channels/claude'
+import { readArchivePage } from '../src/utils/read-archive-page'
 
 const SESSION_ID = 'session-truncation'
 
@@ -28,6 +30,44 @@ function currentMessages() {
 
 beforeEach(() => {
   useClaudeStore.setState({ sessions: {}, activeSessionId: null })
+})
+
+test('oversized legacy history never replaces local rows or a valid cursor', () => {
+  const store = useClaudeStore.getState()
+  const rows = messages(3)
+  Object.assign(rows[0], { remotePage: { key: 'instance', before: 20 } })
+  store.handleHistory(SESSION_ID, rows)
+  const position = useClaudeStore.getState().sessions[SESSION_ID].archive
+  expect(position).toEqual({ key: 'instance', before: 20, total: 20 })
+  const gap = [{ ...rows[0], id: 'hist-remote-gap', historyGap: { sizeBytes: 26098420 } }]
+  store.handleHistory(SESSION_ID, gap)
+  store.handleSessionState(SESSION_ID, { messages: gap, isStreaming: true })
+  expect(currentMessages().map(m => m.id)).toEqual(['m0', 'm1', 'm2'])
+  expect(useClaudeStore.getState().sessions[SESSION_ID].archive).toBe(position)
+  expect(useClaudeStore.getState().sessions[SESSION_ID].remoteHistoryUnavailable).toBe(true)
+  store.handleHistory(SESSION_ID, rows)
+  expect(useClaudeStore.getState().sessions[SESSION_ID].remoteHistoryUnavailable).toBe(false)
+})
+
+test('an absolute page survives a reconnect, overlap and live appends without duplicate ids', async () => {
+  const store = useClaudeStore.getState()
+  const rows = messages(7)
+  Object.assign(rows[4], { remotePage: { key: 'instance', before: 4 } })
+  store.handleSessionState(SESSION_ID, { messages: rows.slice(4, 6) })
+  const position = useClaudeStore.getState().sessions[SESSION_ID].archive!
+  const remoteHistory = jest.fn().mockResolvedValue({ start: 1, end: 4, messages: rows.slice(1, 4) })
+  const channel = { remoteHistory } as unknown as ClaudeChannel
+  const page = await readArchivePage(channel, SESSION_ID, position, () => true)
+  expect(remoteHistory).toHaveBeenCalledWith(SESSION_ID, 'instance', 4, 100)
+  store.prependArchive(SESSION_ID, page!.messages as ClaudeMessage[], page!.before, page!.total)
+  store.handleHistory(SESSION_ID, rows.slice(4))
+  store.handleSessionState(SESSION_ID, { messages: rows.slice(4) })
+  expect(currentMessages().map(m => m.id)).toEqual(rows.slice(1).map(m => m.id))
+  expect(useClaudeStore.getState().sessions[SESSION_ID].archive).toEqual({ key: 'instance', before: 1, total: 4 })
+  const current = jest.fn().mockReturnValueOnce(true).mockReturnValue(false)
+  expect(await readArchivePage(channel, SESSION_ID, position, current)).toBeNull()
+  remoteHistory.mockResolvedValue({ start: 1, end: 4, messages: rows.slice(2, 4) })
+  await expect(readArchivePage(channel, SESSION_ID, position, () => true)).rejects.toThrow('range')
 })
 
 test('a short live tail does not replace a long transcript', () => {

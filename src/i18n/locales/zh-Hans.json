@@ -631,6 +631,10 @@
     "custom": "自定义回答"
   },
   "toolCall": {
+    "remoteHistoryUnavailable": "无法加载这段历史，已保留当前内容。请确认远程主机已更新。",
+    "remoteDetail": "查看完整数据",
+    "previousPart": "上一段",
+    "nextPart": "下一段",
     "largePayloadPreview": "工具详情过长，仅显示预览；完整内容保留在 host。",
     "label": "工具",
     "input": "输入：",

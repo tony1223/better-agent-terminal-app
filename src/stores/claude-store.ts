@@ -25,10 +25,12 @@ import { dlog } from '@/utils/debug-log'
 import { recoveryEvent } from '@/utils/recovery-diagnostics'
 import { performanceNow, recordPerformance } from '@/utils/performance-diagnostics'
 import { isCompactSummaryMessage } from '@/utils/compact-summary'
+import { isRemoteHistoryGap, remoteCursor } from '@/utils/read-archive-page'
 
 interface SessionState {
   // The object also identifies the transcript while an archive read is pending.
-  archive?: { before?: number; total?: number }
+  archive?: { before?: number; total?: number; key?: string }
+  remoteHistoryUnavailable?: boolean
   syncCursor?: SyncCursor
   runtimeExists?: boolean
   messages: (ClaudeMessage | ClaudeToolCall)[]
@@ -1052,7 +1054,9 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
     const session = identityChanged
       ? { ...createEmptySession(), messages: carryPendingLocalSends(previous.messages, []) }
       : previous
-    const rawMessages = Array.isArray(snapshot.messages) ? snapshot.messages : null
+    const gap = isRemoteHistoryGap(snapshot.messages)
+    const rawMessages = Array.isArray(snapshot.messages) && !gap ? snapshot.messages : null
+    const cursor = remoteCursor(rawMessages)
     const nextMessages = rawMessages
       ? rawMessages.map(item => normalizeHistoryItem(sessionId, item))
       : session.messages
@@ -1102,7 +1106,7 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
     const shouldReplaceMessages = !stitched && rawMessages !== null && (
       session.messages.length === 0
       || (nextMessages.length > 0
-        && (nextMessages.length >= session.messages.length || carriesCompactSummary))
+        && (nextMessages.length >= session.messages.length || carriesCompactSummary || !!cursor))
     )
     const verdict: SessionStateMerge = rawMessages === null ? 'no-messages'
       : stitched ? 'stitched'
@@ -1176,6 +1180,9 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
         [sessionId]: {
           ...session,
           messages,
+          archive: cursor && (shouldReplaceMessages || cursor.key !== session.archive?.key)
+            ? cursor : session.archive,
+          remoteHistoryUnavailable: gap || (!cursor && session.remoteHistoryUnavailable),
           runtimeExists: true,
           isStreaming: snapshot.isStreaming ?? session.isStreaming,
           ...recoveredStream,
@@ -1235,7 +1242,7 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
     }
     const messages = older.length ? [...older, ...session.messages] : session.messages
     set({ sessions: { ...sessions, [sessionId]: {
-      ...session, messages, archive: { before, total },
+      ...session, messages, archive: { ...session.archive, before, total },
       ...reconcileRecoveredStream(messages, session.streamingText, session.streamingThinking),
     } } })
   },
@@ -1244,6 +1251,11 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
     const { sessions } = get()
     const session = sessions[sessionId] || createEmptySession()
     const incoming = items || []
+    if (isRemoteHistoryGap(incoming)) {
+      set({ sessions: { ...sessions, [sessionId]: { ...session, remoteHistoryUnavailable: true } } })
+      return
+    }
+    const cursor = remoteCursor(incoming)
     dlog('CLAUDE_STORE', `handleHistory sid=${sessionId} items=${incoming.length}`)
     // The host answers a transcript it could not read with an empty list rather
     // than an error (claude-history.mjs emits `items: []` in its catch), and
@@ -1254,9 +1266,11 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
       dlog('!CLAUDE_STORE', `ignored an empty history payload over ${session.messages.length} local messages sid=${sessionId}`)
       return
     }
+    const normalized = incoming.map(item => normalizeHistoryItem(sessionId, item))
+    const anchor = cursor && cursor.key === session.archive?.key
+      ? session.messages.findIndex(item => item.id === normalized[0]?.id) : -1
     const messages = carryPendingLocalSends(
-      session.messages,
-      incoming.map(item => normalizeHistoryItem(sessionId, item)),
+      session.messages, anchor > 0 ? [...session.messages.slice(0, anchor), ...normalized] : normalized,
     )
     const recoveredStream = reconcileRecoveredStream(messages, session.streamingText, session.streamingThinking)
 
@@ -1266,7 +1280,8 @@ export const useClaudeStore = create<ClaudeState>((set, get) => ({
         [sessionId]: {
           ...session,
           // A full SDK transcript supersedes any in-flight archive fallback.
-          archive: incoming.length ? { before: 0 } : {},
+          archive: anchor >= 0 ? session.archive : cursor ?? (incoming.length ? { before: 0 } : {}),
+          remoteHistoryUnavailable: false,
           messages,
           ...recoveredStream,
         },
@@ -1353,7 +1368,7 @@ export function subscribeClaudeEvents(claude: ClaudeChannel): () => void {
   // always keep this established delivery path even for sequenced clients.
   unsubs.push(claude.onHistory((sid, items) => {
     useClaudeStore.getState().handleHistory(sid, items)
-    if (items?.length) acknowledgeSessionHistory(claude, sid)
+    if (items?.length && !isRemoteHistoryGap(items)) acknowledgeSessionHistory(claude, sid)
   }))
   unsubs.push(claude.onModeChange(guarded((sid, mode) => useClaudeStore.getState().handleModeChange(sid, mode))))
   unsubs.push(claude.onPromptSuggestion(guarded((sid, sug) => useClaudeStore.getState().handlePromptSuggestion(sid, sug))))

@@ -1,15 +1,34 @@
 import type { ClaudeChannel } from '@/api/channels/claude'
 
+export function isRemoteHistoryGap(items: unknown): boolean {
+  if (!Array.isArray(items) || items.length !== 1) return false
+  return items[0]?.historyGap?.id === 'hist-remote-gap' || items[0]?.id === 'hist-remote-gap'
+}
+
+export function remoteCursor(items: unknown) {
+  const page = Array.isArray(items) && items[0]?.remotePage
+  if (typeof page?.key !== 'string' || !page.key || !Number.isSafeInteger(page.before) || page.before < 0) return
+  return { key: page.key as string, before: page.before as number, total: page.before as number }
+}
+
 // The wire offset counts backwards from the newest row. Keep an absolute
 // boundary so a desktop append between taps cannot move the requested page.
 export async function readArchivePage(
   channel: ClaudeChannel,
   id: string,
-  position: { total?: number; before?: number },
+  position: { total?: number; before?: number; key?: string },
   isCurrent: () => boolean,
 ) {
   const limit = 100
   let total = position.total ?? 0
+  if (position.key && position.before !== undefined && isCurrent()) {
+    const page = await channel.remoteHistory(id, position.key, position.before, limit)
+    if (!isCurrent()) return null
+    if (page.end !== position.before || !Number.isSafeInteger(page.start) || page.start < 0 ||
+      page.start >= page.end || !Array.isArray(page.messages) || page.messages.length !== page.end - page.start ||
+      isRemoteHistoryGap(page.messages)) throw new Error('Invalid remote history range')
+    return { messages: page.messages, before: page.start, total }
+  }
   for (let attempt = 0; attempt < 3 && isCurrent(); attempt++) {
     const offset = position.before === undefined ? 0 : total - position.before
     const result = await channel.loadArchived(id, offset, limit)
