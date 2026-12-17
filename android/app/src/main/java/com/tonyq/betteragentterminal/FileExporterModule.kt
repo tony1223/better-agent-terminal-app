@@ -3,6 +3,7 @@ package com.tonyq.betteragentterminal
 import android.app.Activity
 import android.content.Intent
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -10,6 +11,9 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.io.File
 import java.util.Base64
+import java.util.UUID
+
+class DocumentPreviewProvider : FileProvider()
 
 class FileExporterModule(private val context: ReactApplicationContext) :
     ReactContextBaseJavaModule(context) {
@@ -53,6 +57,39 @@ class FileExporterModule(private val context: ReactApplicationContext) :
     }
 
     override fun getName() = NAME
+
+    @ReactMethod
+    fun openBase64(dataBase64: String, fileName: String, promise: Promise) {
+        val safeName = File(fileName).name
+        val mime = when (File(safeName).extension.lowercase()) {
+            "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            else -> return promise.reject("E_DOCUMENT_TYPE", "Unsupported document type")
+        }
+        val root = File(context.cacheDir, "bat-document-preview")
+        val directory = File(root, UUID.randomUUID().toString())
+        try {
+            val activity = context.currentActivity ?: error("No activity available")
+            // Readers can reopen a URI after launch. Keep each copy isolated and
+            // prune old previews on the next open without touching saved files.
+            val cutoff = System.currentTimeMillis() - 86_400_000L
+            root.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+            check(directory.mkdirs()) { "Cannot create preview directory" }
+            val file = File(directory, safeName)
+            file.writeBytes(Base64.getDecoder().decode(dataBase64))
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.documents", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            activity.startActivity(intent)
+            promise.resolve(null)
+        } catch (error: Exception) {
+            directory.deleteRecursively()
+            promise.reject("E_DOCUMENT_OPEN", error.message, error)
+        }
+    }
 
     @ReactMethod
     fun saveBase64(dataBase64: String, fileName: String, promise: Promise) {

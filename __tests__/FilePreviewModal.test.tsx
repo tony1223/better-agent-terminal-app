@@ -1,7 +1,7 @@
 import React from 'react'
 import Renderer, { act } from 'react-test-renderer'
-import { Clipboard, Image, Linking, Modal, Text, TouchableOpacity } from 'react-native'
-import { FilePreviewModal } from '../src/components/claude/FilePreviewModal'
+import { Alert, Clipboard, Image, Keyboard, Linking, Modal, Text, TouchableOpacity } from 'react-native'
+import { ChatFilePreviewProvider, FilePreviewModal } from '../src/components/claude/FilePreviewModal'
 import { RemoteImagePreview } from '../src/components/claude/RemoteImagePreview'
 import { ToolCallCard } from '../src/components/claude/ToolCallCard'
 import { MessageBubble } from '../src/components/claude/MessageBubble'
@@ -18,7 +18,12 @@ let mockUsesProfileContext = false
 const mockRetryConnection = jest.fn()
 jest.mock('../src/stores/connection-store', () => ({ useConnectionStore: (selector: any) => selector({ channels: mockChannels, profileStatus: mockProfileStatus, client: { supportsProfileContext: mockUsesProfileContext }, retryNow: mockRetryConnection }) }))
 const mockSave = jest.fn().mockResolvedValue(true)
-jest.mock('../src/utils/file-export', () => ({ saveBase64File: (...args: any[]) => mockSave(...args) }))
+const mockOpen = jest.fn()
+jest.mock('../src/utils/file-export', () => ({
+  ...jest.requireActual('../src/utils/file-export'),
+  saveBase64File: (...args: any[]) => mockSave(...args),
+  openBase64File: (...args: any[]) => mockOpen(...args),
+}))
 
 const png = 'data:image/png;base64,aGVsbG8='
 const tool: ClaudeToolCall = { id: 'image', sessionId: 's', toolName: 'image_view', input: { path: 'C:\\project\\pitcher-box.png' }, status: 'completed', timestamp: 1 }
@@ -26,6 +31,7 @@ let renderer: Renderer.ReactTestRenderer
 beforeEach(() => {
   mockChannels = { fs: { readFile: jest.fn().mockResolvedValue({ content: 'hello' }), readImageAsDataUrl: jest.fn().mockResolvedValue(png) } }
   mockSave.mockClear()
+  mockOpen.mockReset()
   mockProfileStatus = 'ready'
   mockUsesProfileContext = false
   mockRetryConnection.mockClear()
@@ -43,6 +49,74 @@ async function pressButton(label: string) {
 async function pressFirstLink() {
   await act(async () => { renderer.root.findAllByProps({ accessibilityRole: 'link' })[0].props.onPress() })
 }
+
+test('opens Word and PDF from a chat list on the selected host, reusing original bytes for download', async () => {
+  const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {})
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  const content = '更新後的申請單\n\n- [下載 Word 申請單](sandbox:/var/agents/easyflow/申請%20單.docx)\n- [下載 PDF 預覽](./預覽.PDF#page=2)'
+  await render(<ChatFilePreviewProvider>
+    <MessageBubble cwd="/var/agents/easyflow" message={{ id: 'm', sessionId: 's', role: 'assistant', content, timestamp: 1 }} />
+  </ChatFilePreviewProvider>)
+  const links = () => renderer.root.findAllByType(Text).filter(node => node.props.accessibilityRole === 'link')
+  expect(links()).toHaveLength(2)
+  expect(mockChannels.fs.readImageAsDataUrl).not.toHaveBeenCalled()
+  await act(async () => { links()[0].props.onPress() })
+  expect(dismiss).toHaveBeenCalled()
+  expect(mockChannels.fs.readImageAsDataUrl).toHaveBeenCalledWith('/var/agents/easyflow/申請 單.docx')
+  expect(renderer.root.findAllByType(Modal)).toHaveLength(1)
+  for (let parent = links()[0].parent; parent; parent = parent.parent) expect(parent.type).not.toBe(Text)
+  expect(renderer.root.findAllByType(Text).every(node => !node.findAllByType(Modal).length)).toBe(true)
+  expect(mockOpen).not.toHaveBeenCalled()
+  await pressButton('filePreview.openDocument')
+  expect(mockOpen).toHaveBeenCalledWith('申請 單.docx', png)
+  await pressButton('common.close')
+  await act(async () => { links()[1].props.onPress() })
+  expect(mockChannels.fs.readImageAsDataUrl).toHaveBeenLastCalledWith('/var/agents/easyflow/預覽.PDF')
+  mockOpen.mockRejectedValueOnce(new Error('No reader'))
+  await pressButton('filePreview.openDocument')
+  expect(alert).toHaveBeenCalledWith('filePreview.documentUnavailable')
+  await pressButton('workspaceDetail.button.download')
+  expect(mockSave).toHaveBeenCalledWith('預覽.PDF', png)
+  expect(mockChannels.fs.readImageAsDataUrl).toHaveBeenCalledTimes(2)
+  expect(mockChannels.fs.readFile).not.toHaveBeenCalled()
+})
+
+test('streaming document preview survives row removal and waits for the remote profile', async () => {
+  mockUsesProfileContext = true
+  mockProfileStatus = 'loading'
+  await render(<ChatFilePreviewProvider><StreamingText text="[Word](file:///var/report.doc)" /></ChatFilePreviewProvider>)
+  await pressFirstLink()
+  expect(mockChannels.fs.readImageAsDataUrl).not.toHaveBeenCalled()
+  mockProfileStatus = 'ready'
+  await act(async () => { renderer.update(<ChatFilePreviewProvider />) })
+  expect(mockChannels.fs.readImageAsDataUrl).toHaveBeenCalledWith('/var/report.doc')
+  await pressButton('filePreview.openDocument')
+  expect(mockOpen).toHaveBeenCalledWith('report.doc', png)
+})
+
+test('inline links retain their text and allow a retry if the host cannot read the document', async () => {
+  mockChannels.fs.readImageAsDataUrl.mockRejectedValueOnce(new Error('File unavailable'))
+  await render(<ChatFilePreviewProvider><StreamingText text="請看 [報告](/var/report.pdf) 第 2 頁。" /></ChatFilePreviewProvider>)
+  const link = renderer.root.findAllByType(Text).find(node => node.props.accessibilityRole === 'link')!
+  expect(link.props.children).toEqual(['報告'])
+  await pressFirstLink()
+  expect(renderer.root.findAllByType(Text).some(node => node.props.children === 'Error: File unavailable')).toBe(true)
+  expect(mockOpen).not.toHaveBeenCalled()
+  await pressButton('connection.retry')
+  await pressButton('filePreview.openDocument')
+  expect(mockOpen).toHaveBeenCalledWith('report.pdf', png)
+  expect(mockChannels.fs.readImageAsDataUrl).toHaveBeenCalledTimes(2)
+})
+
+test('unresolved host links show an error without invoking an external app', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined).mockClear()
+  await render(<StreamingText text="[PDF](report.pdf)" />)
+  await pressFirstLink()
+  expect(alert).toHaveBeenCalledWith('filePreview.unsupportedLink')
+  expect(open).not.toHaveBeenCalled()
+  expect(mockChannels.fs.readImageAsDataUrl).not.toHaveBeenCalled()
+})
 
 test('image_view reads the host image without expanding JSON, opens full preview and downloads it', async () => {
   await render(<ToolCallCard tool={tool} />)

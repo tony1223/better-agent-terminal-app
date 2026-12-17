@@ -14,6 +14,8 @@ describe('host preview paths', () => {
     ['/project/a.png', undefined, '/project/a.png'],
     ['file:///C:/project/a%20b.png', undefined, 'C:/project/a b.png'],
     ['file:///home/user/a.png', undefined, '/home/user/a.png'],
+    ['sandbox:/var/agents/form%20v2.docx', undefined, '/var/agents/form v2.docx'],
+    ['sandbox:/C:/docs/test.pdf#page=2', undefined, 'C:/docs/test.pdf'],
     ['file://localhost/home/user/a.png', undefined, '/home/user/a.png'],
     ['file://server/share/a.png', undefined, '//server/share/a.png'],
     ['\\\\server\\share\\docs\\..\\a.png', undefined, '//server/share/a.png'],
@@ -22,6 +24,10 @@ describe('host preview paths', () => {
     ['a%23b.md', '/project/docs', '/project/docs/a#b.md'],
   ])('resolves %s on the host', (href, directory, path) => {
     expect(resolvePreviewLink(href!, directory)).toEqual({ kind: 'file', path })
+  })
+
+  it.each(['sandbox:relative.pdf', 'sandbox://server/file', 'sandbox:/%2Fserver/a.doc', 'sandbox:/%5Cserver/a.doc', 'sandbox:/a%00.pdf'])('rejects invalid artifact paths even with a cwd: %s', href => {
+    expect(resolvePreviewLink(href, '/project')).toBeNull()
   })
 
   it.each(['javascript:alert(1)', 'data:text/html,bad', 'content://private/file', 'vbscript:bad', '', 'relative.md'])('does not open unsafe or unresolved links: %s', href => {

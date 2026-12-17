@@ -3,6 +3,7 @@ import { getFileExt } from './path-tokenizer'
 
 export const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'bmp', 'ico'])
 export const isMarkdownFile = (path: string) => ['md', 'markdown', 'mdown'].includes(getFileExt(path))
+export const isDocumentFile = (path: string) => ['pdf', 'doc', 'docx'].includes(getFileExt(path))
 
 export type PreviewLinkTarget =
   | { kind: 'file'; path: string }
@@ -29,9 +30,18 @@ export function resolvePreviewLink(href: string, directory?: string): PreviewLin
   if (/^(https?|mailto|tel|ftps?):/i.test(path)) return { kind: 'external', url: path }
   if (path.startsWith('//')) return { kind: 'external', url: `https:${path}` }
   const fileUrl = /^file:\/\//i.test(path)
-  if (!fileUrl && !/^[A-Za-z]:[\\/]/.test(path) && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return null
+  const sandbox = /^sandbox:\//i.test(path)
+  if (!fileUrl && !sandbox && !/^[A-Za-z]:[\\/]/.test(path) && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return null
   path = path.split(/[?#]/)[0]
   try { path = decodeURIComponent(path) } catch { /* Preserve literal percent signs in host paths. */ }
+  if (path.includes('\0')) return null
+  if (sandbox) {
+    // Codex artifact links name absolute paths on the selected host. Never
+    // dispatch this scheme to the OS or treat an authority as a network share.
+    path = path.slice('sandbox:'.length)
+    if (!/^\/[^/]/.test(path) || path.includes('\\')) return null
+    path = path.replace(/^\/([A-Za-z]:\/)/, '$1')
+  }
   if (fileUrl) {
     path = path.replace(/^file:\/\/(localhost)?/i, '')
     if (!path.startsWith('/')) path = `//${path}`

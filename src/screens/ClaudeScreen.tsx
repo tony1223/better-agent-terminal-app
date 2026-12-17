@@ -50,6 +50,7 @@ import { SessionContextBar } from '@/components/session/SessionContextBar'
 import { SessionHeaderTitle } from '@/components/session/SessionHeaderTitle'
 import { SessionWorkspaceTabs } from '@/components/session/SessionWorkspaceTabs'
 import { MessageSelectionProvider } from '@/components/claude/MessageSelection'
+import { ChatFilePreviewProvider } from '@/components/claude/FilePreviewModal'
 import { useChatFilterStore, type FilterMap } from '@/stores/chat-filter-store'
 import { dlog } from '@/utils/debug-log'
 import { readArchivePage } from '@/utils/read-archive-page'
@@ -1735,6 +1736,7 @@ export function ClaudeScreen({ route, navigation }: Props) {
             </Text>
           </View>
         ) : (
+          <ChatFilePreviewProvider key={`${preferenceScope}:${sessionId}`}>
           <ChatHistoryList
             listRef={listRef}
             data={invertedItems}
@@ -1755,6 +1757,7 @@ export function ClaudeScreen({ route, navigation }: Props) {
               <StreamingText text={session.streamingText} thinking={session.streamingThinking} cwd={terminalCwd} />
             ) : null}
           />
+          </ChatFilePreviewProvider>
         )}
         {/* Scroll to bottom FAB */}
         {showFab && invertedItems.length > 0 && (

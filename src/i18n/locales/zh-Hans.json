@@ -713,6 +713,9 @@
     "lastData": "最后数据"
   },
   "filePreview": {
+    "openDocument": "打开文档",
+    "documentUnavailable": "无法打开文档，请下载后用兼容的阅读器打开。",
+    "unsupportedLink": "无法打开此链接，请检查网址或主机上的文件路径。",
     "profileUnavailable": "远程 profile 暂时不可用，点击重试可重新连接当前选择的 profile。",
     "zoomIn": "放大",
     "zoomOut": "缩小",

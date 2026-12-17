@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useConnectionStore } from '@/stores/connection-store'
-import { IMAGE_EXTS } from '@/utils/file-preview'
+import { IMAGE_EXTS, isDocumentFile } from '@/utils/file-preview'
+import { base64FromDataUrl } from '@/utils/file-export'
 import { getFileExt } from '@/utils/path-tokenizer'
 
 export function useFilePreview(path: string, inlineImage?: string, imageOnly = false) {
@@ -12,7 +13,7 @@ export function useFilePreview(path: string, inlineImage?: string, imageOnly = f
   const profileUnavailable = usesProfileContext && profileStatus === 'unavailable'
   const [attempt, setAttempt] = useState(0)
   const request = useMemo(() => ({ path, channels, inlineImage, imageOnly, attempt, profileStatus }), [path, channels, inlineImage, imageOnly, attempt, profileStatus])
-  const [result, setResult] = useState<{ request: typeof request; content?: string; imageUrl?: string; error?: string } | null>(null)
+  const [result, setResult] = useState<{ request: typeof request; content?: string; imageUrl?: string; documentUrl?: string; error?: string } | null>(null)
   useEffect(() => {
     let cancelled = false
     async function load() {
@@ -30,6 +31,12 @@ export function useFilePreview(path: string, inlineImage?: string, imageOnly = f
           const imageUrl = await channels.fs.readImageAsDataUrl(path)
           if (typeof imageUrl !== 'string' || !imageUrl.startsWith('data:image/')) throw new Error('Invalid image data')
           if (!cancelled) setResult({ request, imageUrl })
+        } else if (isDocumentFile(path)) {
+          // The same binary channel used for downloads can label non-images
+          // as image/png. Keep the original bytes and use the filename for MIME.
+          const documentUrl = await channels.fs.readImageAsDataUrl(path)
+          base64FromDataUrl(documentUrl)
+          if (!cancelled) setResult({ request, documentUrl })
         } else {
           const data = await channels.fs.readFile(path)
           if (data?.error) throw new Error(data.error)
@@ -47,7 +54,7 @@ export function useFilePreview(path: string, inlineImage?: string, imageOnly = f
   // Never show a previous path/profile's bytes while a new request is loading.
   const current = result?.request === request ? result : null
   return {
-    content: current?.content, imageUrl: current?.imageUrl, error: current?.error,
+    content: current?.content, imageUrl: current?.imageUrl, documentUrl: current?.documentUrl, error: current?.error,
     disconnected: !channels && !inlineImage,
     profileUnavailable: profileUnavailable && !inlineImage,
     loading: !current && (!!channels || !!inlineImage) && (!profileUnavailable || !!inlineImage),

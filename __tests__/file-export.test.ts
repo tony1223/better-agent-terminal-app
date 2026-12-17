@@ -1,5 +1,5 @@
 import { NativeModules } from 'react-native'
-import { base64FromDataUrl, saveBase64File } from '@/utils/file-export'
+import { base64FromDataUrl, openBase64File, saveBase64File } from '@/utils/file-export'
 
 describe('file export', () => {
   const originalExporter = NativeModules.FileExporter
@@ -23,6 +23,15 @@ describe('file export', () => {
 
     await expect(saveBase64File('example.txt', 'data:text/plain;base64,aGVsbG8=')).resolves.toBe(true)
     expect(saveBase64).toHaveBeenCalledWith('aGVsbG8=', 'example.txt')
+  })
+
+  it('passes the original bytes and name to the viewer regardless of the host MIME hint', async () => {
+    const openBase64 = jest.fn().mockResolvedValue(null)
+    NativeModules.FileExporter = { openBase64 }
+    await openBase64File('申請.pdf', 'data:image/png;base64,JVBERi0=')
+    expect(openBase64).toHaveBeenCalledWith('JVBERi0=', '申請.pdf')
+    await expect(openBase64File('bad.pdf', 'plain text')).rejects.toThrow('invalid file payload')
+    expect(openBase64).toHaveBeenCalledTimes(1)
   })
 
   it('reports cancellation without treating it as a failure', async () => {

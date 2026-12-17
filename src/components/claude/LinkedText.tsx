@@ -4,8 +4,9 @@
  */
 
 import React, { useContext, useState, useMemo } from 'react'
-import { Alert, Image, Linking, StyleSheet, Text, TouchableOpacity, type TextStyle } from 'react-native'
-import type { RenderFunction, RenderRules } from 'react-native-markdown-display'
+import { Alert, Image, Keyboard, Linking, StyleSheet, Text, TouchableOpacity, type TextStyle } from 'react-native'
+import type { ASTNode, RenderFunction, RenderRules } from 'react-native-markdown-display'
+import { useTranslation } from 'react-i18next'
 import { tokenizePaths } from '@/utils/path-tokenizer'
 import { FilePreviewModal } from './FilePreviewModal'
 import { PreviewNavigation } from './PreviewNavigation'
@@ -71,22 +72,25 @@ const selectableCodeBlock: RenderFunction = (node, _children, _parent, styles, i
   </Text>
 )
 
-/**
- * Shared by completed and streaming messages. Selection must be enabled on
- * the outer Text that owns each paragraph, heading, list item or table cell;
- * selectable nested LinkedText nodes alone cannot enable native selection.
- */
+function hasLink(node: ASTNode): boolean {
+  return node.type === 'link' || node.children.some(hasLink)
+}
+
+// Android native text selection can intercept a nested link press. Keep
+// selection on plain paragraphs and full-message selection for all content.
 const selectableRules: RenderRules = {
-  textgroup: (node, children, _parent, styles) => (
-    <Text key={node.key} style={styles.textgroup} selectable>
-      {children}
-    </Text>
-  ),
+  textgroup: (node, children, _parent, styles) => {
+    // A standalone download link can own its native touch target directly.
+    if (node.children.length === 1 && node.children[0].type === 'link') return children[0]
+    return <Text key={node.key} style={styles.textgroup} selectable={!hasLink(node)}>{children}</Text>
+  },
   code_block: selectableCodeBlock,
   fence: selectableCodeBlock,
-  text: (node, _children, parents, styles) => parents.some(parent => parent.type === 'link' || parent.type === 'blocklink')
-    ? <Text key={node.key}>{node.content}</Text>
-    : <LinkedText key={node.key} text={node.content} style={{ ...styles?.body, ...styles?.text }} />,
+  text: (node, _children, parents, styles) => {
+    if (parents.some(parent => parent.type === 'link')) return node.content
+    if (parents.some(parent => parent.type === 'blocklink')) return <Text key={node.key}>{node.content}</Text>
+    return <LinkedText key={node.key} text={node.content} style={{ ...styles?.body, ...styles?.text }} />
+  },
 }
 
 function PreviewLink({ href, directory, children, style, block = false }: {
@@ -94,10 +98,13 @@ function PreviewLink({ href, directory, children, style, block = false }: {
 }) {
   const navigate = useContext(PreviewNavigation)
   const [path, setPath] = useState<string | null>(null)
+  const { t } = useTranslation()
   const open = () => {
+    Keyboard.dismiss()
     const target = resolvePreviewLink(href, directory)
     if (target?.kind === 'file') (navigate || setPath)(target.path)
     else if (target?.kind === 'external') Linking.openURL(target.url).catch(error => Alert.alert(String(error)))
+    else Alert.alert(t('filePreview.unsupportedLink'))
   }
   return <>
     {block ? <TouchableOpacity accessibilityRole="link" onPress={open}>{children}</TouchableOpacity> : <Text accessibilityRole="link" style={style || pathStyle} onPress={open}>{children}</Text>}
@@ -108,7 +115,11 @@ function PreviewLink({ href, directory, children, style, block = false }: {
 export function createPathLinkerRules(directory?: string): RenderRules {
   return {
     ...selectableRules,
-    link: (node, children, _parent, styles) => <PreviewLink key={node.key} href={node.attributes.href} directory={directory} style={styles.link}>{children}</PreviewLink>,
+    link: (node, children, parents, styles) => {
+      const standalone = parents[0]?.type === 'textgroup' && parents[0].children.length === 1
+      const style = standalone ? StyleSheet.flatten([styles.body, styles.textgroup, styles.link]) : styles.link
+      return <PreviewLink key={node.key} href={node.attributes.href} directory={directory} style={style}>{children}</PreviewLink>
+    },
     blocklink: (node, children) => <PreviewLink key={node.key} href={node.attributes.href} directory={directory} block>{children}</PreviewLink>,
     image: (node) => {
       const src = node.attributes.src || ''

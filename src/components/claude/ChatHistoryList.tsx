@@ -21,6 +21,7 @@ export function ChatHistoryList<T>({ listRef, streamingContent, ...props }: Prop
       {...props}
       ref={listRef}
       inverted
+      keyboardShouldPersistTaps="handled"
       maintainVisibleContentPosition={VISIBLE_POSITION}
       // Inverted Android lists can detach the native anchor when clipping is
       // enabled. Keep native cells attached; JS window virtualization remains.

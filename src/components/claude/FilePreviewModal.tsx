@@ -1,12 +1,12 @@
 /** Shared host-file preview for chat, image tools and the file browser. */
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import { ActivityIndicator, Alert, Clipboard, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import Markdown from 'react-native-markdown-display'
 import { useTranslation } from 'react-i18next'
 import { useFilePreview } from '@/hooks/use-file-preview'
-import { fileDirectory, isMarkdownFile, resolveHostPath } from '@/utils/file-preview'
+import { fileDirectory, isDocumentFile, isMarkdownFile, resolveHostPath } from '@/utils/file-preview'
 import { getFileName } from '@/utils/path-tokenizer'
-import { saveBase64File } from '@/utils/file-export'
+import { openBase64File, saveBase64File } from '@/utils/file-export'
 import { hostMarkdown } from '@/utils/host-markdown'
 import { appColors, fontSize, spacing } from '@/theme/colors'
 import { darkMarkdownBase } from '@/theme/markdown'
@@ -19,6 +19,17 @@ interface Props {
   visible: boolean
   inlineImage?: string
   onClose: () => void
+}
+
+// Keep the native modal outside inline Text and virtualized rows, including
+// when a streaming link is replaced by the completed message.
+export function ChatFilePreviewProvider({ children }: React.PropsWithChildren) {
+  const [preview, setPreview] = useState<{ filePath: string; inlineImage?: string } | null>(null)
+  const open = useCallback((filePath: string, inlineImage?: string) => setPreview({ filePath, inlineImage }), [])
+  return <PreviewNavigation.Provider value={open}>
+    {children}
+    {preview && <FilePreviewModal {...preview} visible onClose={() => setPreview(null)} />}
+  </PreviewNavigation.Provider>
 }
 
 export function FilePreviewModal(props: Props) {
@@ -56,18 +67,29 @@ function PreviewStack({ filePath, inlineImage, onClose }: Props) {
 
 function PreviewPage({ path, inlineImage }: { path: string; inlineImage?: string }) {
   const { t } = useTranslation()
-  const { content, imageUrl, error, loading, disconnected, profileUnavailable, retry, channels } = useFilePreview(path, inlineImage)
+  const { content, imageUrl, documentUrl, error, loading, disconnected, profileUnavailable, retry, channels } = useFilePreview(path, inlineImage)
+  const isDocument = !inlineImage && isDocumentFile(path)
   const [source, setSource] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [opening, setOpening] = useState(false)
   const [failedImage, setFailedImage] = useState<string | null>(null)
   const rules = useMemo(() => createPathLinkerRules(fileDirectory(path)), [path])
   const problem = disconnected ? t('filePreview.notConnected') : profileUnavailable ? t('filePreview.profileUnavailable') : error || (imageUrl && failedImage === imageUrl ? t('filePreview.imageUnavailable') : null)
+  const openDocument = async () => {
+    if (!documentUrl || opening || downloading) return
+    setOpening(true)
+    try {
+      await openBase64File(getFileName(path), documentUrl)
+    } catch {
+      Alert.alert(t('filePreview.documentUnavailable'))
+    } finally { setOpening(false) }
+  }
   const download = async () => {
     if (downloading || (!channels && !inlineImage)) return
     setDownloading(true)
     try {
       // Read original bytes, even when the text preview exceeded the host cap.
-      const bytes = inlineImage || await channels!.fs.readImageAsDataUrl(path)
+      const bytes = documentUrl || inlineImage || await channels!.fs.readImageAsDataUrl(path)
       await saveBase64File(getFileName(path), bytes)
     } catch (e) {
       Alert.alert(t('workspaceDetail.download.failedTitle'), String(e))
@@ -75,15 +97,17 @@ function PreviewPage({ path, inlineImage }: { path: string; inlineImage?: string
   }
   return (
     <View style={styles.page}>
-      <View style={styles.toolbar}>
-        <TouchableOpacity accessibilityRole="button" style={styles.button} disabled={content === undefined} onPress={() => Clipboard.setString(content || '')}>
+      {(!isDocument || documentUrl) && <View style={isDocument ? styles.center : styles.toolbar}>
+        {isDocument ? <TouchableOpacity accessibilityRole="button" style={styles.documentButton} disabled={opening || downloading} onPress={openDocument}>
+          <Text style={styles.buttonText}>{t('filePreview.openDocument')}</Text>
+        </TouchableOpacity> : <TouchableOpacity accessibilityRole="button" style={styles.button} disabled={content === undefined} onPress={() => Clipboard.setString(content || '')}>
           <Text style={styles.buttonText}>{t('common.copy')}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity accessibilityRole="button" style={styles.button} disabled={downloading || disconnected || profileUnavailable || loading} onPress={download}>
+        </TouchableOpacity>}
+        <TouchableOpacity accessibilityRole="button" style={isDocument ? styles.documentButton : styles.button} disabled={opening || downloading || disconnected || profileUnavailable || loading} onPress={download}>
           {downloading ? <ActivityIndicator color={appColors.accent} /> : <Text style={styles.buttonText}>{t('workspaceDetail.button.download')}</Text>}
         </TouchableOpacity>
         {isMarkdownFile(path) && content !== undefined && <TouchableOpacity accessibilityRole="button" style={styles.button} onPress={() => setSource(value => !value)}><Text style={styles.buttonText}>{t(source ? 'filePreview.rendered' : 'filePreview.source')}</Text></TouchableOpacity>}
-      </View>
+      </View>}
       {loading && <View style={styles.center}><ActivityIndicator color={appColors.accent} /></View>}
       {!!problem && <View style={styles.center}>
         <Text style={styles.error} selectable>{problem}</Text>
@@ -106,6 +130,7 @@ const styles = StyleSheet.create({
   filePath: { color: appColors.textSecondary, fontSize: fontSize.xs },
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', borderBottomWidth: 1, borderBottomColor: appColors.border },
   button: { padding: spacing.sm },
+  documentButton: { padding: spacing.md, margin: spacing.xs, borderRadius: 8, backgroundColor: appColors.surface, minWidth: 160, alignItems: 'center' },
   buttonText: { color: appColors.accent, fontSize: fontSize.sm },
   page: { flex: 1, backgroundColor: appColors.background },
   content: { padding: spacing.md },

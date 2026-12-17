@@ -713,6 +713,9 @@
     "lastData": "Last data"
   },
   "filePreview": {
+    "openDocument": "Open document",
+    "documentUnavailable": "Unable to open this document. Download it and open it with a compatible reader.",
+    "unsupportedLink": "Unable to open this link. Check the URL or the file path on the host.",
     "profileUnavailable": "Remote profile is unavailable. Retry to reconnect to the selected profile.",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",

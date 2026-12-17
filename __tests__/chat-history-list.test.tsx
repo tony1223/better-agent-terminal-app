@@ -34,6 +34,7 @@ test('anchors message rows natively, excludes the streaming header and disables 
   expect(list.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0, autoscrollToTopThreshold: 0 })
   // Exercise the real FlatList/VirtualizedList translation to the native view.
   const nativeScroll = renderer.root.findByType(ScrollView)
+  expect(nativeScroll.props.keyboardShouldPersistTaps).toBe('handled')
   expect(nativeScroll.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 1, autoscrollToTopThreshold: 0 })
 })
 

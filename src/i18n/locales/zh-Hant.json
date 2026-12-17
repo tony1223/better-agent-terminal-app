@@ -713,6 +713,9 @@
     "lastData": "最後資料"
   },
   "filePreview": {
+    "openDocument": "開啟文件",
+    "documentUnavailable": "無法開啟文件，請下載後用相容的閱讀器開啟。",
+    "unsupportedLink": "無法開啟此連結，請確認網址或主機上的檔案路徑。",
     "profileUnavailable": "遠端 profile 暫時無法使用，點重試可重新連接目前選取的 profile。",
     "zoomIn": "放大",
     "zoomOut": "縮小",
