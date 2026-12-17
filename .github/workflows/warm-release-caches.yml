@@ -66,14 +66,17 @@ jobs:
         run: ./gradlew bundleRelease --no-daemon
 
   ios:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
 
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Verify iOS 27 toolchain
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          [[ "$sdk" == 27.* ]]
 
       - uses: actions/setup-node@v6
         with:
@@ -87,7 +90,7 @@ jobs:
 
       - uses: hendrikmuhs/ccache-action@v1.2.23
         with:
-          key: ios-release
+          key: ios-release-xcode27
           max-size: 1.5G
 
       - name: Enable corepack
@@ -108,9 +111,9 @@ jobs:
           path: |
             ios/Pods
             ~/Library/Caches/CocoaPods
-          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile.lock') }}
+          key: ${{ runner.os }}-pods-xcode27-${{ hashFiles('ios/Podfile.lock') }}
           restore-keys: |
-            ${{ runner.os }}-pods-
+            ${{ runner.os }}-pods-xcode27-
 
       # RN's ccache-clang.sh wrapper execs `$CCACHE_BINARY clang`. Pod install
       # writes CCACHE_BINARY as a Pods build setting, but Xcode does not export
@@ -147,3 +150,4 @@ jobs:
             -archivePath "$RUNNER_TEMP/warm.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             | tail -100
+          plutil -p "$RUNNER_TEMP/warm.xcarchive/Products/Applications/BATMobile.app/Info.plist" | grep -E 'Scene|MinimumOSVersion|DTSDKName'

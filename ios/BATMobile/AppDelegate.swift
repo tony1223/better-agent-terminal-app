@@ -5,31 +5,39 @@ import ReactAppDependencyProvider
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
+  // Some React Native modules still look up the single window on UIApplicationDelegate.
+  weak var window: UIWindow?
+  private let reactNativeDelegate = ReactNativeDelegate()
+  lazy var factory: RCTReactNativeFactory = {
+    reactNativeDelegate.dependencyProvider = RCTAppDependencyProvider()
+    return RCTReactNativeFactory(delegate: reactNativeDelegate)
+  }()
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
 
-  var reactNativeDelegate: ReactNativeDelegate?
-  var reactNativeFactory: RCTReactNativeFactory?
+  func scene(
+    _ scene: UIScene,
+    willConnectTo session: UISceneSession,
+    options connectionOptions: UIScene.ConnectionOptions
+  ) {
+    guard let windowScene = scene as? UIWindowScene,
+          let app = UIApplication.shared.delegate as? AppDelegate else { return }
 
-  func application(
-    _ application: UIApplication,
-    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
-  ) -> Bool {
-    let delegate = ReactNativeDelegate()
-    let factory = RCTReactNativeFactory(delegate: delegate)
-    delegate.dependencyProvider = RCTAppDependencyProvider()
-
-    reactNativeDelegate = delegate
-    reactNativeFactory = factory
-
-    window = UIWindow(frame: UIScreen.main.bounds)
-
-    factory.startReactNative(
+    let window = UIWindow(windowScene: windowScene)
+    self.window = window
+    app.window = window
+    var options: [UIApplication.LaunchOptionsKey: Any] = [:]
+    if let context = connectionOptions.urlContexts.first {
+      options[.url] = context.url
+      options[.sourceApplication] = context.options.sourceApplication
+    }
+    app.factory.startReactNative(
       withModuleName: "BATMobile",
       in: window,
-      launchOptions: launchOptions
+      launchOptions: options.isEmpty ? nil : options
     )
-
-    return true
   }
 }
 
