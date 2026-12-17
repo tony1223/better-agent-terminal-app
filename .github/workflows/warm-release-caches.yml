@@ -21,7 +21,7 @@ on:
       - .github/workflows/warm-release-caches.yml
 
 concurrency:
-  group: warm-release-caches
+  group: ios27-scene-test
   cancel-in-progress: true
 
 jobs:
@@ -129,35 +129,37 @@ jobs:
           USE_CCACHE: "1"
         run: bundle exec pod install
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-pod-lock
-          path: ios/Podfile.lock
-
-      # `archive` (not `build`): the release run archives via fastlane gym,
-      # and archive intermediates live under ArchiveIntermediates/ — generated
-      # header include paths differ from a plain build, so objects warmed by
-      # `build` never hit on the release run's compile hashes.
-      - name: Archive Release (unsigned, cache warm only)
+      - name: Smoke test on iOS 27
         working-directory: ios
         env:
-          # RN's ccache-clang wrapper overrides CCACHE_CONFIGPATH, which would
-          # silently move the cache to ~/Library/Caches/ccache — away from the
-          # directory ccache-action saves. The env var outranks any config file.
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_COMPILERCHECK: content
         run: |
-          set -o pipefail
-          xcodebuild archive \
-            -workspace BATMobile.xcworkspace \
-            -scheme BATMobile \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/warm.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            | tee "$RUNNER_TEMP/archive.log" | tail -20 || {
-              grep -E 'error:|fatal error' "$RUNNER_TEMP/archive.log" | head -40
+          set -eo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,v in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if "iOS-27" in k for d in v if d["name"].startswith("iPhone") and "Duo" not in d["name"]))')
+          xcrun simctl boot "$device"
+          xcodebuild build -workspace BATMobile.xcworkspace -scheme BATMobile -configuration Release \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/bat" \
+            ONLY_ACTIVE_ARCH=YES | tee "$RUNNER_TEMP/build.log" | tail -15 || {
+              grep -E 'error:|fatal error' "$RUNNER_TEMP/build.log" | head -40
               exit 1
             }
-          plutil -p "$RUNNER_TEMP/warm.xcarchive/Products/Applications/BATMobile.app/Info.plist" | grep -E 'Scene|MinimumOSVersion|DTSDKName'
-          if grep -F "in target 'react-native-image-picker-RNImagePickerPrivacyInfo'" "$RUNNER_TEMP/archive.log" | grep 'deployment target'; then exit 1; fi
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/bat/Build/Products/Release-iphonesimulator/BATMobile.app"
+          app=com.tonyq.betteragentterminal
+          xcrun simctl launch "$device" "$app" | tee "$RUNNER_TEMP/launch.txt"
+          sleep 12
+          xcrun simctl io "$device" screenshot cold.png
+          xcrun simctl launch "$device" com.apple.Preferences
+          sleep 4
+          xcrun simctl launch "$device" "$app" | tee "$RUNNER_TEMP/resume.txt"
+          sleep 5
+          xcrun simctl io "$device" screenshot resume.png
+          diff "$RUNNER_TEMP/launch.txt" "$RUNNER_TEMP/resume.txt"
+          kill -0 "$(awk '{print $NF}' "$RUNNER_TEMP/resume.txt")"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-preview
+          path: ios/*.png
