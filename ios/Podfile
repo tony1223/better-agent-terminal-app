@@ -31,5 +31,17 @@ target 'BATMobile' do
       # Opt-in (CI sets USE_CCACHE=1) so local builds keep plain clang.
       :ccache_enabled => ENV['USE_CCACHE'] == '1'
     )
+
+    # React Native adjusts library targets, but image-picker's privacy
+    # resource bundle inherits iOS 9 from its podspec.
+    installer.pods_project.targets.each do |target|
+      next unless target.name == 'react-native-image-picker-RNImagePickerPrivacyInfo'
+      target.build_configurations.each do |build|
+        current = build.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+        if current && Gem::Version.new(current) < Gem::Version.new(min_ios_version_supported)
+          build.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = min_ios_version_supported
+        end
+      end
+    end
   end
 end
